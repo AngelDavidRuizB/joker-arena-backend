@@ -46,6 +46,34 @@ func (h *Handler) HandleMetrics(w http.ResponseWriter, _ *http.Request) {
 			float64(h.d.Rules().Version))
 	}
 
+	// Circuit breakers and bulkheads of the outgoing calls (reliability scenario 4).
+	if h.d.Guards != nil {
+		fmt.Fprintf(&b, "# HELP jokerarena_engine_circuit_breaker_state Estado del breaker (0 cerrado, 1 medio abierto, 2 abierto).\n")
+		fmt.Fprintf(&b, "# TYPE jokerarena_engine_circuit_breaker_state gauge\n")
+		fmt.Fprintf(&b, "# HELP jokerarena_engine_circuit_breaker_trips_total Veces que el breaker se abrió.\n")
+		fmt.Fprintf(&b, "# TYPE jokerarena_engine_circuit_breaker_trips_total counter\n")
+		fmt.Fprintf(&b, "# HELP jokerarena_engine_circuit_breaker_short_circuits_total Llamadas rechazadas con el breaker abierto.\n")
+		fmt.Fprintf(&b, "# TYPE jokerarena_engine_circuit_breaker_short_circuits_total counter\n")
+		fmt.Fprintf(&b, "# HELP jokerarena_engine_bulkhead_in_flight Llamadas en curso hacia la dependencia.\n")
+		fmt.Fprintf(&b, "# TYPE jokerarena_engine_bulkhead_in_flight gauge\n")
+		fmt.Fprintf(&b, "# HELP jokerarena_engine_bulkhead_capacity Cupos del bulkhead de la dependencia.\n")
+		fmt.Fprintf(&b, "# TYPE jokerarena_engine_bulkhead_capacity gauge\n")
+		for _, g := range h.d.Guards() {
+			state := 0
+			switch g.State {
+			case "half_open":
+				state = 1
+			case "open":
+				state = 2
+			}
+			fmt.Fprintf(&b, "jokerarena_engine_circuit_breaker_state{dependency=%q} %d\n", g.Name, state)
+			fmt.Fprintf(&b, "jokerarena_engine_circuit_breaker_trips_total{dependency=%q} %d\n", g.Name, g.Trips)
+			fmt.Fprintf(&b, "jokerarena_engine_circuit_breaker_short_circuits_total{dependency=%q} %d\n", g.Name, g.ShortCircuits)
+			fmt.Fprintf(&b, "jokerarena_engine_bulkhead_in_flight{dependency=%q} %d\n", g.Name, g.InFlight)
+			fmt.Fprintf(&b, "jokerarena_engine_bulkhead_capacity{dependency=%q} %d\n", g.Name, g.Capacity)
+		}
+	}
+
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(b.String()))

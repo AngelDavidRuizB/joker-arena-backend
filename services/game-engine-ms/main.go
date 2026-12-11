@@ -17,6 +17,7 @@ import (
 	"game-engine-ms/internal/events"
 	"game-engine-ms/internal/handlers"
 	"game-engine-ms/internal/lobby"
+	"game-engine-ms/internal/resilience"
 	"game-engine-ms/internal/room"
 	"game-engine-ms/internal/ruleset"
 )
@@ -60,9 +61,14 @@ func main() {
 
 	// Bot: remote bot-ai-ms with the local strategy as fallback.
 	var bot room.BotDecider
+	guards := make([]*resilience.Guard, 0, 3)
 	if cfg.BotAIURL != "" {
-		bot = botclient.New(cfg.BotAIURL)
+		bc := botclient.New(cfg.BotAIURL)
+		bot = bc
+		guards = append(guards, bc.Guard())
 	}
+	lobbyClient := lobby.NewClient(cfg.RoomsLobbyURL)
+	guards = append(guards, lobbyClient.Guard(), rules.Guard())
 
 	// Bounded engine: rooms, connections and queues have explicit limits (Prototype 4).
 	mgr := room.NewManagerWithLimit(repo, cfg.MaxActiveRooms)
@@ -77,7 +83,7 @@ func main() {
 		Repo:             repo,
 		Rooms:            mgr,
 		Verifier:         auth.NewVerifier(cfg.AuthJWKSURL),
-		Lobby:            lobby.NewClient(cfg.RoomsLobbyURL),
+		Lobby:            lobbyClient,
 		Rules:            rules.Current,
 		RulesSource:      rules.Source,
 		BrokerUp:         brokerUp,
@@ -85,6 +91,13 @@ func main() {
 		MaxWSConnections: cfg.MaxWSConnections,
 		WSSendBuffer:     cfg.WSSendBuffer,
 		EventStats:       eventStats,
+		Guards: func() []resilience.Snapshot {
+			out := make([]resilience.Snapshot, 0, len(guards))
+			for _, g := range guards {
+				out = append(out, g.Snapshot())
+			}
+			return out
+		},
 	})
 
 	addr := fmt.Sprintf("0.0.0.0:%s", cfg.Port)

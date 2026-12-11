@@ -9,6 +9,7 @@ import (
 	"game-engine-ms/internal/db"
 	"game-engine-ms/internal/lobby"
 	"game-engine-ms/internal/poker"
+	"game-engine-ms/internal/resilience"
 	"game-engine-ms/internal/room"
 )
 
@@ -34,9 +35,10 @@ type Deps struct {
 	AllowedOrigins []string
 
 	// Bounded resources (Prototype 4).
-	MaxWSConnections int                    // concurrent WebSocket connections of this instance
-	WSSendBuffer     int                    // outbound frames buffered per connection
+	MaxWSConnections int                      // concurrent WebSocket connections of this instance
+	WSSendBuffer     int                      // outbound frames buffered per connection
 	EventStats       func() (pub, drop int64) // events published / dropped by the bus
+	Guards           func() []resilience.Snapshot // state of the circuit breakers
 }
 
 // Handler holds dependencies for all Game Engine endpoints.
