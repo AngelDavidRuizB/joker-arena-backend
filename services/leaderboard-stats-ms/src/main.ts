@@ -31,6 +31,7 @@ async function main(): Promise<void> {
   const app = buildApp({
     service,
     logger,
+    ingest: () => consumer.stats(),
     health: {
       neo4j: () => ok(() => repo.ping()),
       redis: () => ok(() => cache.ping()),

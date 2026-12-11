@@ -24,7 +24,53 @@ public static class Endpoints
             string pg;
             try { await repo.PingAsync(CancellationToken.None); pg = "ok"; } catch { pg = "down"; }
             var deps = new Dictionary<string, string> { ["postgres"] = pg, ["rabbitmq"] = bus.Connected ? "ok" : "down" };
-            return Results.Json(new { status = deps.Values.All(v => v == "ok") ? "ok" : "degraded", service = "rooms-lobby-ms", deps });
+            return Results.Json(new { status = deps.Values.All(v => v == "ok") ? "ok" : "degraded", service = "rooms-lobby-ms", deps, ingest = bus.Stats() });
+        });
+
+        // Readiness (balanceador y descubrimiento): 503 si PostgreSQL no responde.
+        // El broker no es crítico: sin él el lobby sigue atendiendo consultas y creación de salas.
+        app.MapGet("/ready", async (IRoomRepository repo, EventBus bus) =>
+        {
+            string pg;
+            try { await repo.PingAsync(CancellationToken.None); pg = "ok"; } catch { pg = "down"; }
+            var reasons = pg == "ok" ? Array.Empty<string>() : new[] { "postgres_down" };
+            var payload = new
+            {
+                status = reasons.Length == 0 ? "ready" : "not_ready",
+                service = "rooms-lobby-ms",
+                deps = new Dictionary<string, string>
+                {
+                    ["postgres"] = pg,
+                    ["rabbitmq"] = bus.Connected ? "ok" : "degraded",
+                },
+                reasons,
+            };
+            return reasons.Length == 0 ? Results.Json(payload) : Results.Json(payload, statusCode: 503);
+        });
+
+        // Métricas en formato de texto Prometheus (escenario de interoperabilidad del P4).
+        app.MapGet("/metrics", (EventBus bus) =>
+        {
+            var limits = EventBus.QueueArguments();
+            var maxLength = limits["x-max-length"];
+            var maxBytes = limits["x-max-length-bytes"];
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("# HELP jokerarena_rooms_events_processed_total Eventos de partida aplicados a la sala.");
+            sb.AppendLine("# TYPE jokerarena_rooms_events_processed_total counter");
+            sb.AppendLine($"jokerarena_rooms_events_processed_total {bus.Processed}");
+            sb.AppendLine("# HELP jokerarena_rooms_events_rejected_total Mensajes descartados por contrato (van al DLX).");
+            sb.AppendLine("# TYPE jokerarena_rooms_events_rejected_total counter");
+            sb.AppendLine($"jokerarena_rooms_events_rejected_total {bus.Rejected}");
+            sb.AppendLine("# HELP jokerarena_rooms_events_retried_total Mensajes reencolados por fallo transitorio.");
+            sb.AppendLine("# TYPE jokerarena_rooms_events_retried_total counter");
+            sb.AppendLine($"jokerarena_rooms_events_retried_total {bus.Retried}");
+            sb.AppendLine("# HELP jokerarena_rooms_queue_max_length Cota de mensajes de la cola consumida.");
+            sb.AppendLine("# TYPE jokerarena_rooms_queue_max_length gauge");
+            sb.AppendLine($"jokerarena_rooms_queue_max_length {maxLength}");
+            sb.AppendLine("# HELP jokerarena_rooms_queue_max_bytes Cota de bytes de la cola consumida.");
+            sb.AppendLine("# TYPE jokerarena_rooms_queue_max_bytes gauge");
+            sb.AppendLine($"jokerarena_rooms_queue_max_bytes {maxBytes}");
+            return Results.Text(sb.ToString(), "text/plain; version=0.0.4");
         });
 
         app.MapPost("/rooms", (HttpRequest req, CreateRoomRequest? body, IRoomRepository repo, EventBus bus) => Guard(async () =>

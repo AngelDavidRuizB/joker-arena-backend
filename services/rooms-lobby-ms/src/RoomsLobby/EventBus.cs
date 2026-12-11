@@ -8,17 +8,22 @@ namespace RoomsLobby;
 /// <summary>
 /// Publica lobby.room.created y consume game.match.started / game.match.ended
 /// (cola rooms-lobby-ms.game). Se reconecta solo; sin broker el lobby sigue respondiendo HTTP.
+/// Prototipo 4: la cola declara un límite explícito y un DLX, así no crece sin cota.
 /// </summary>
 public sealed class EventBus : BackgroundService
 {
     public const string Exchange = "jokerarena.events";
     public const string Queue = "rooms-lobby-ms.game";
+    public static readonly string Dlx = Environment.GetEnvironmentVariable("EVENTS_DLX") ?? "jokerarena.events.dlx";
     private readonly string _url;
     private readonly IServiceProvider _sp;
     private readonly ILogger<EventBus> _log;
     private IConnection? _conn;
     private IModel? _pub;
     private readonly object _lock = new();
+    private long _processed;
+    private long _rejected;
+    private long _retried;
 
     public EventBus(IConfiguration cfg, IServiceProvider sp, ILogger<EventBus> log)
     {
@@ -28,6 +33,43 @@ public sealed class EventBus : BackgroundService
     }
 
     public bool Connected => _conn is { IsOpen: true };
+
+    /// <summary>Argumentos de la cola: cota de mensajes y bytes, desborde y DLX (cola acotada).</summary>
+    public static Dictionary<string, object> QueueArguments()
+    {
+        var args = new Dictionary<string, object>
+        {
+            ["x-max-length"] = EnvInt("QUEUE_MAX_LENGTH", 50_000),
+            ["x-max-length-bytes"] = EnvInt("QUEUE_MAX_BYTES", 64 * 1024 * 1024),
+            ["x-overflow"] = Environment.GetEnvironmentVariable("QUEUE_OVERFLOW") ?? "drop-head",
+            ["x-dead-letter-exchange"] = Dlx,
+        };
+        if ((Environment.GetEnvironmentVariable("QUEUE_TYPE") ?? "classic").ToLowerInvariant() == "quorum")
+            args["x-queue-type"] = "quorum";
+        return args;
+    }
+
+    private static int EnvInt(string name, int fallback) =>
+        int.TryParse(Environment.GetEnvironmentVariable(name), out var v) && v > 0 ? v : fallback;
+
+    /// <summary>Contadores de ingesta publicados en /health y /metrics.</summary>
+    public object Stats() => new
+    {
+        queue = Queue,
+        processed = Interlocked.Read(ref _processed),
+        rejected = Interlocked.Read(ref _rejected),
+        retried = Interlocked.Read(ref _retried),
+        limits = QueueArguments(),
+    };
+
+    /// <summary>Eventos aplicados correctamente.</summary>
+    public long Processed => Interlocked.Read(ref _processed);
+
+    /// <summary>Mensajes descartados por no cumplir el contrato (van al DLX).</summary>
+    public long Rejected => Interlocked.Read(ref _rejected);
+
+    /// <summary>Mensajes reencolados por fallo transitorio.</summary>
+    public long Retried => Interlocked.Read(ref _retried);
 
     public void Publish(string routingKey, object payload)
     {
@@ -68,9 +110,11 @@ public sealed class EventBus : BackgroundService
                 {
                     _pub = _conn.CreateModel();
                     _pub.ExchangeDeclare(Exchange, ExchangeType.Topic, durable: true);
+                    _pub.ExchangeDeclare(Dlx, ExchangeType.Topic, durable: true);
                 }
                 var sub = _conn.CreateModel();
-                sub.QueueDeclare(Queue, durable: true, exclusive: false, autoDelete: false);
+                sub.ExchangeDeclare(Dlx, ExchangeType.Topic, durable: true);
+                sub.QueueDeclare(Queue, durable: true, exclusive: false, autoDelete: false, arguments: QueueArguments());
                 sub.QueueBind(Queue, Exchange, "game.match.started");
                 sub.QueueBind(Queue, Exchange, "game.match.ended");
                 sub.BasicQos(0, 10, false);
@@ -108,15 +152,18 @@ public sealed class EventBus : BackgroundService
                 _log.LogInformation("sala {Code}: {From} -> {To} ({Type})", code, room!.Status, next, type);
             }
             ch.BasicAck(ea.DeliveryTag, false);
+            Interlocked.Increment(ref _processed);
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
         {
             _log.LogError("mensaje descartado (fuera de contrato): {Msg}", ex.Message);
+            Interlocked.Increment(ref _rejected);
             ch.BasicNack(ea.DeliveryTag, false, false);
         }
         catch (Exception ex)
         {
             _log.LogWarning("fallo transitorio procesando evento: {Msg}", ex.Message);
+            Interlocked.Increment(ref _retried);
             await Task.Delay(2000);
             ch.BasicNack(ea.DeliveryTag, false, true);
         }
