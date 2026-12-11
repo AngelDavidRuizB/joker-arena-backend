@@ -1,12 +1,16 @@
 # API Gateway (Esteban Andrés Gómez Álvarez) · incluido desde docker-compose.p2.yml
 # En P3: conectado a edge-net (hacia reverse-proxy) y app-net (hacia microservicios).
+# En P4: sólo habla con el Load Balancer (`jokerarena-lb`), que reparte entre réplicas.
 # Sin puertos en el host: solo se llega a través del Reverse Proxy (Escenario 2).
 # Para depurar con el puerto 8080 publicado, usar docker-compose.debug.yml.
 services:
   jokerarena-gateway:
     build: .
-    container_name: jokerarena-gateway
+    # Sin container_name: el gateway es sin estado y se puede escalar (--scale) detrás del
+    # reverse proxy, que lo descubre por DNS.
     restart: unless-stopped
+    depends_on:
+      - jokerarena-lb
     networks:
       - edge-net
       - app-net

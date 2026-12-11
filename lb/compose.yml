@@ -1,0 +1,11 @@
+# Load Balancer (P4 · escenario 1 de rendimiento) · incluido desde docker-compose.p4.yml
+# Reparte la carga entre las réplicas de cada microservicio. No publica puertos: solo lo
+# alcanza el API Gateway a través de app-net.
+services:
+  jokerarena-lb:
+    build: .
+    # Sin container_name a propósito: se puede escalar (--scale jokerarena-lb=2) y el gateway
+    # descubre todas las réplicas por el DNS de Docker.
+    restart: unless-stopped
+    networks:
+      - app-net

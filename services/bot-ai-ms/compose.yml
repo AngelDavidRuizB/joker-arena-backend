@@ -4,9 +4,10 @@
 services:
   jokerarena-bot-ai-ms:
     build: .
-    container_name: jokerarena-bot-ai-ms
     restart: unless-stopped
     environment:
       PORT: 8084
+      # Bulkhead (P4): decisiones concurrentes máximas; por encima se responde 503.
+      MAX_CONCURRENT_DECISIONS: ${MAX_CONCURRENT_DECISIONS:-64}
     networks:
       - app-net
