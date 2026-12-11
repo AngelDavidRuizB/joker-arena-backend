@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"net/http"
+	"sync/atomic"
 
 	"game-engine-ms/internal/auth"
 	"game-engine-ms/internal/db"
@@ -31,17 +32,28 @@ type Deps struct {
 	RulesSource    func() string
 	BrokerUp       func() bool
 	AllowedOrigins []string
+
+	// Bounded resources (Prototype 4).
+	MaxWSConnections int                    // concurrent WebSocket connections of this instance
+	WSSendBuffer     int                    // outbound frames buffered per connection
+	EventStats       func() (pub, drop int64) // events published / dropped by the bus
 }
 
 // Handler holds dependencies for all Game Engine endpoints.
-type Handler struct{ d Deps }
+type Handler struct {
+	d        Deps
+	wsActive atomic.Int32
+	wsReject atomic.Int64
+}
 
-// NewRouter builds the HTTP router: /health, the WebSocket and a read-only ruleset view.
-// Players and rooms are no longer created here (auth-identity-ms and rooms-lobby-ms).
+// NewRouter builds the HTTP router: /health, /ready, /metrics, the WebSocket and a read-only
+// ruleset view. Players and rooms are not created here (auth-identity-ms and rooms-lobby-ms).
 func NewRouter(d Deps) http.Handler {
 	h := &Handler{d: d}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", h.HandleHealth)
+	mux.HandleFunc("GET /ready", h.HandleReady)
+	mux.HandleFunc("GET /metrics", h.HandleMetrics)
 	mux.HandleFunc("GET /ruleset", h.HandleRuleset)
 	mux.HandleFunc("/ws/{code}", h.HandleWebSocket)
 	return CORSMiddleware(mux, d.AllowedOrigins)

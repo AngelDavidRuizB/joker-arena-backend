@@ -19,8 +19,16 @@ type Client struct {
 }
 
 // NewClient creates a client for the given player.
-func NewClient(playerID string) *Client {
-	return &Client{PlayerID: playerID, Send: make(chan []byte, sendBuffer)}
+func NewClient(playerID string) *Client { return NewClientWithBuffer(playerID, sendBuffer) }
+
+// NewClientWithBuffer creates a client whose outbound queue has an explicit size (0 keeps
+// the default). The queue is bounded on purpose: a slow client is dropped, never buffered
+// without limit.
+func NewClientWithBuffer(playerID string, buffer int) *Client {
+	if buffer <= 0 {
+		buffer = sendBuffer
+	}
+	return &Client{PlayerID: playerID, Send: make(chan []byte, buffer)}
 }
 
 // enqueue queues a frame without blocking; it reports false when the buffer is full.

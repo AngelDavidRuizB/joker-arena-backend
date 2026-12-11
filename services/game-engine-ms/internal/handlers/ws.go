@@ -88,6 +88,17 @@ func (h *Handler) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "invalid_room_code", "A valid room code is required: /ws/{code}")
 		return
 	}
+	// Bounded instance: refuse new sockets instead of letting them pile up in memory.
+	if max := h.d.MaxWSConnections; max > 0 && int(h.wsActive.Load()) >= max {
+		h.wsReject.Add(1)
+		w.Header().Set("Retry-After", "5")
+		WriteError(w, http.StatusServiceUnavailable, "ws_capacity_reached",
+			"the engine has reached its WebSocket capacity, retry shortly")
+		return
+	}
+	h.wsActive.Add(1)
+	defer h.wsActive.Add(-1)
+
 	token := strings.TrimSpace(r.URL.Query().Get("token"))
 	if token == "" {
 		token = strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
@@ -118,7 +129,7 @@ func (h *Handler) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := room.NewClient(player.ID)
+	client := room.NewClientWithBuffer(player.ID, h.d.WSSendBuffer)
 	s := &wsSession{conn: conn, client: client}
 	go s.writePump()
 	if !session.Join(client, player) {
@@ -167,7 +178,7 @@ func (h *Handler) getOrCreateRoom(ctx context.Context, code string, player room.
 	if host.ID == "" || host.ID == player.ID {
 		host = player
 	}
-	s := h.d.Rooms.Create(room.Options{
+	s, err := h.d.Rooms.TryCreate(room.Options{
 		MatchID:     matchID,
 		Code:        info.RoomCode,
 		TargetScore: info.TargetScore,
@@ -176,6 +187,11 @@ func (h *Handler) getOrCreateRoom(ctx context.Context, code string, player room.
 		Host:        host,
 		Resume:      resume,
 	})
+	if err != nil {
+		// Bounded engine: the session cannot be created, so the client gets a clear retry hint.
+		log.Printf("[WARN] room %s not created: %v", code, err)
+		return nil, room.ErrCodeUnavailable, "the engine is at capacity, try again shortly"
+	}
 	return s, "", ""
 }
 

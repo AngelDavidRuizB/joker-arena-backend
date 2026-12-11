@@ -47,10 +47,13 @@ func main() {
 	// Broker: publish domain events and consume liveops.ruleset.*.
 	var publisher room.EventPublisher = events.Noop{}
 	var brokerUp func() bool
+	var eventStats func() (published, dropped int64)
 	if cfg.RabbitMQURL != "" {
-		bus := events.NewBus(cfg.RabbitMQURL, func(b []byte) error { return rules.ApplyJSON(b, "liveops-event") })
+		bus := events.NewBusWithOptions(cfg.RabbitMQURL, func(b []byte) error { return rules.ApplyJSON(b, "liveops-event") },
+			events.Options{QueueSize: cfg.EventQueueSize, MaxLength: cfg.QueueMaxLength, MaxBytes: cfg.QueueMaxBytes, QueueType: cfg.QueueType})
 		go bus.Run(ctx)
 		publisher, brokerUp = bus, bus.Connected
+		eventStats = func() (int64, int64) { return bus.Published(), bus.Dropped() }
 	} else {
 		log.Printf("[WARN] RABBITMQ_URL not set: events disabled (standalone mode)")
 	}
@@ -61,26 +64,34 @@ func main() {
 		bot = botclient.New(cfg.BotAIURL)
 	}
 
-	mgr := room.NewManager(repo)
-	mgr.SetDefaults(room.Options{Publisher: publisher, Rules: rules.Current, Bot: bot})
+	// Bounded engine: rooms, connections and queues have explicit limits (Prototype 4).
+	mgr := room.NewManagerWithLimit(repo, cfg.MaxActiveRooms)
+	mgr.SetDefaults(room.Options{
+		Publisher: publisher, Rules: rules.Current, Bot: bot,
+		MaxClients: cfg.MaxClientsPerRoom, CmdTimeout: cfg.RoomCmdTimeout,
+	})
 	defer mgr.Close()
 	mgr.StartJanitor(ctx, min(cfg.RoomIdleTimeout/4, time.Minute), cfg.RoomIdleTimeout)
 
 	router := handlers.NewRouter(handlers.Deps{
-		Repo:           repo,
-		Rooms:          mgr,
-		Verifier:       auth.NewVerifier(cfg.AuthJWKSURL),
-		Lobby:          lobby.NewClient(cfg.RoomsLobbyURL),
-		Rules:          rules.Current,
-		RulesSource:    rules.Source,
-		BrokerUp:       brokerUp,
-		AllowedOrigins: cfg.AllowedOrigins,
+		Repo:             repo,
+		Rooms:            mgr,
+		Verifier:         auth.NewVerifier(cfg.AuthJWKSURL),
+		Lobby:            lobby.NewClient(cfg.RoomsLobbyURL),
+		Rules:            rules.Current,
+		RulesSource:      rules.Source,
+		BrokerUp:         brokerUp,
+		AllowedOrigins:   cfg.AllowedOrigins,
+		MaxWSConnections: cfg.MaxWSConnections,
+		WSSendBuffer:     cfg.WSSendBuffer,
+		EventStats:       eventStats,
 	})
 
 	addr := fmt.Sprintf("0.0.0.0:%s", cfg.Port)
 	server := &http.Server{Addr: addr, Handler: router, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
-	log.Printf("game-engine-ms listening on %s (storage=%s, bot-ai=%t, liveops=%t)",
-		addr, repo.Mode(), cfg.BotAIURL != "", cfg.LiveopsURL != "")
+	log.Printf("game-engine-ms listening on %s (storage=%s, bot-ai=%t, liveops=%t)", addr, repo.Mode(), cfg.BotAIURL != "", cfg.LiveopsURL != "")
+	log.Printf("[INFO] limits: rooms<=%d clients/room<=%d ws<=%d send_buffer=%d cmd_timeout=%s event_queue=%d",
+		cfg.MaxActiveRooms, cfg.MaxClientsPerRoom, cfg.MaxWSConnections, cfg.WSSendBuffer, cfg.RoomCmdTimeout, cfg.EventQueueSize)
 
 	errs := make(chan error, 1)
 	go func() { errs <- server.ListenAndServe() }()

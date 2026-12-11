@@ -17,12 +17,43 @@ import (
 const (
 	// Exchange is the shared topic exchange of the system.
 	Exchange = "jokerarena.events"
+	// DLXExchange receives the messages a consumer rejects (out of contract), so they can be
+	// inspected instead of disappearing.
+	DLXExchange = "jokerarena.events.dlx"
 	// RulesetQueue is the engine's queue for LiveOps updates.
 	RulesetQueue = "game-engine-ms.ruleset"
 	// RulesetBinding receives every liveops.ruleset.* event.
 	RulesetBinding = "liveops.ruleset.#"
 	producer       = "game-engine-ms"
+
+	defaultEventQueueSize = 1024
+	defaultQueueMaxLength = 50000
+	defaultQueueMaxBytes  = 64 << 20 // 64 MiB
 )
+
+// Options bounds the engine's messaging resources (Prototype 4: no unbounded queue).
+type Options struct {
+	QueueSize int    // outbound events buffered before dropping (backpressure)
+	MaxLength int    // x-max-length of the consumed queue
+	MaxBytes  int64  // x-max-length-bytes of the consumed queue
+	QueueType string // classic | quorum
+}
+
+func (o Options) withDefaults() Options {
+	if o.QueueSize <= 0 {
+		o.QueueSize = defaultEventQueueSize
+	}
+	if o.MaxLength <= 0 {
+		o.MaxLength = defaultQueueMaxLength
+	}
+	if o.MaxBytes <= 0 {
+		o.MaxBytes = defaultQueueMaxBytes
+	}
+	if o.QueueType != "quorum" {
+		o.QueueType = "classic"
+	}
+	return o
+}
 
 // Envelope is the common event wrapper (contracts/events.md).
 type Envelope struct {
@@ -70,22 +101,52 @@ type outMsg struct {
 type Bus struct {
 	url       string
 	onRuleset func([]byte) error
+	opts      Options
 	out       chan outMsg
 	connected atomic.Bool
 	dropped   atomic.Int64
+	published atomic.Int64
 
 	mu   sync.Mutex
 	conn *amqp.Connection
 	ch   *amqp.Channel
 }
 
-// NewBus creates a bus. onRuleset is called for every liveops.ruleset.* message.
+// NewBus creates a bus with the default bounded options.
 func NewBus(url string, onRuleset func([]byte) error) *Bus {
-	return &Bus{url: url, onRuleset: onRuleset, out: make(chan outMsg, 1024)}
+	return NewBusWithOptions(url, onRuleset, Options{})
+}
+
+// NewBusWithOptions creates a bus with explicit limits.
+func NewBusWithOptions(url string, onRuleset func([]byte) error, opts Options) *Bus {
+	opts = opts.withDefaults()
+	return &Bus{url: url, onRuleset: onRuleset, opts: opts, out: make(chan outMsg, opts.QueueSize)}
 }
 
 // Connected reports whether the broker connection is up (for /health).
 func (b *Bus) Connected() bool { return b.connected.Load() }
+
+// Published returns how many events were confirmed by the broker.
+func (b *Bus) Published() int64 { return b.published.Load() }
+
+// Dropped returns how many events were discarded because the outbound queue was full.
+func (b *Bus) Dropped() int64 { return b.dropped.Load() }
+
+// queueArgs declares the consumed queue with explicit bounds: a full queue drops the oldest
+// messages instead of growing until the broker runs out of disk, and messages rejected by the
+// consumer are dead-lettered instead of being lost silently.
+func (b *Bus) queueArgs() amqp.Table {
+	args := amqp.Table{
+		"x-max-length":           int32(b.opts.MaxLength),
+		"x-max-length-bytes":     b.opts.MaxBytes,
+		"x-overflow":             "drop-head",
+		"x-dead-letter-exchange": DLXExchange,
+	}
+	if b.opts.QueueType == "quorum" {
+		args["x-queue-type"] = "quorum"
+	}
+	return args
+}
 
 // Publish enqueues an event; it never blocks the caller.
 func (b *Bus) Publish(routingKey string, payload any) {
@@ -145,7 +206,12 @@ func (b *Bus) session(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := subCh.QueueDeclare(RulesetQueue, true, false, false, false, nil); err != nil {
+	// Dead-letter exchange: a consumer that rejects a message (out of contract) leaves it here
+	// instead of losing it, which is what an auditor needs.
+	if err := subCh.ExchangeDeclare(DLXExchange, "topic", true, false, false, false, nil); err != nil {
+		return err
+	}
+	if _, err := subCh.QueueDeclare(RulesetQueue, true, false, false, false, b.queueArgs()); err != nil {
 		return err
 	}
 	if err := subCh.QueueBind(RulesetQueue, RulesetBinding, Exchange, false, nil); err != nil {
@@ -200,6 +266,7 @@ func (b *Bus) publishOne(ctx context.Context, ch *amqp.Channel, confirms chan am
 		if !c.Ack {
 			return fmt.Errorf("broker nacked %s", m.key)
 		}
+		b.published.Add(1)
 		return nil
 	case <-pctx.Done():
 		return fmt.Errorf("publish confirm timeout for %s", m.key)
