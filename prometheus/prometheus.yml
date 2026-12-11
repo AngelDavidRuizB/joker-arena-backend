@@ -1,0 +1,34 @@
+# ==============================================================================
+# Prometheus · recolección de métricas (Prototipo 4 · interoperabilidad)
+#
+# Los ocho microservicios y el balanceador exponen sus contadores en formato de texto
+# Prometheus (`GET /metrics`). Prometheus los recolecta sin saber nada del juego: eso es
+# el escenario de interoperabilidad (integrarse con un stack estándar de observabilidad).
+#
+# Con réplicas (`--scale`) hay que añadir aquí la IP/nombre de cada réplica; el resto del
+# formato no cambia.
+# ==============================================================================
+global:
+  scrape_interval: 10s
+  evaluation_interval: 10s
+
+scrape_configs:
+  - job_name: jokerarena-engine
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["jokerarena-game-engine-ms:8081"]
+        labels:
+          service: game-engine-ms
+
+  - job_name: jokerarena-services
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - "jokerarena-auth-identity-ms:8082"
+          - "jokerarena-rooms-lobby-ms:8083"
+          - "jokerarena-bot-ai-ms:8084"
+          - "jokerarena-telemetry-ms:8085"
+          - "jokerarena-leaderboard-stats-ms:8086"
+          - "jokerarena-liveops-rules-ms:8087"
+          - "jokerarena-cluster-monitor-ms:8088"
+          - "jokerarena-lb:9000"

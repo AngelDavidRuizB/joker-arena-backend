@@ -1,0 +1,139 @@
+# ==============================================================================
+# JokerArena - Prototipo 4 · Orquestación completa
+#
+# Extiende la orquestación del P3 (docker-compose.p2.yml: 15 contenedores) con lo que
+# exige el P4:
+#   · Load Balancer Pattern ....... lb/ (entre el gateway y los servicios)
+#   · Replication {Warm Spare} .... réplica de Redis + Sentinel
+#   · Cluster Pattern ............. RabbitMQ de 3 nodos con colas quorum
+#   · Interoperabilidad ........... Prometheus recolectando /metrics
+#   · Seguridad del P3 ............ se conserva: solo el reverse proxy publica puertos
+#
+# IMPORTANTE (volúmenes): las colas ahora se declaran con límites (x-max-length, DLX,
+# x-queue-type). RabbitMQ no permite redeclarar una cola con argumentos distintos, así
+# que la primera vez hay que arrancar con volúmenes limpios:
+#   docker compose -f docker-compose.p4.yml down -v
+#   docker compose -f docker-compose.p4.yml up -d --build --wait
+# Si no se quiere borrar datos, ejecute antes scripts/migrate_queues.sh.
+# ==============================================================================
+name: jokerarena
+
+include:
+  - docker-compose.p2.yml
+  - lb/compose.yml
+
+services:
+  # --------------------------------------------------------------------------
+  # Replicación (R3-S1) · Redis en caliente: réplica en streaming + Sentinel
+  # --------------------------------------------------------------------------
+  jokerarena-redis-replica:
+    image: redis:7.4-alpine
+    container_name: jokerarena-redis-replica
+    restart: unless-stopped
+    # Réplica de solo lectura del primario; replica AOF para no perder lo escrito.
+    command: ["redis-server", "--replicaof", "jokerarena-redis", "6379", "--appendonly", "yes"]
+    volumes:
+      - p4-redis-replica:/data
+    depends_on:
+      jokerarena-redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - redis-net
+
+  jokerarena-redis-sentinel:
+    image: redis:7.4-alpine
+    container_name: jokerarena-redis-sentinel
+    restart: unless-stopped
+    # Sentinel reescribe su configuración al cambiar de primario: se copia a /tmp para no
+    # tocar el archivo del repositorio.
+    entrypoint:
+      - sh
+      - -c
+      - cp /etc/sentinel/sentinel.conf /tmp/sentinel.conf && exec redis-sentinel /tmp/sentinel.conf
+    volumes:
+      - ./db/redis/sentinel.conf:/etc/sentinel/sentinel.conf:ro
+    depends_on:
+      jokerarena-redis:
+        condition: service_healthy
+    networks:
+      - redis-net
+
+  # --------------------------------------------------------------------------
+  # Clúster (R3-S3) · RabbitMQ de 3 nodos (los servicios hablan con el nodo 1)
+  # --------------------------------------------------------------------------
+  jokerarena-rabbitmq:
+    # El nombre del nodo sale del hostname: rabbit@rabbit1, rabbit@rabbit2, rabbit@rabbit3.
+    hostname: rabbit1
+    environment:
+      RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_ERLANG_COOKIE:-jokerarena-p4-cookie}
+    volumes:
+      - ./broker/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/10-cluster.conf:ro
+
+  jokerarena-rabbitmq-2:
+    image: rabbitmq:3.13-alpine
+    container_name: jokerarena-rabbitmq-2
+    hostname: rabbit2
+    restart: unless-stopped
+    environment:
+      RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_ERLANG_COOKIE:-jokerarena-p4-cookie}
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-jokerarena}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Defina RABBITMQ_PASSWORD en .env}
+    volumes:
+      - p4-rabbit2:/var/lib/rabbitmq
+      - ./broker/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/10-cluster.conf:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 20s
+    networks:
+      - broker-net
+
+  jokerarena-rabbitmq-3:
+    image: rabbitmq:3.13-alpine
+    container_name: jokerarena-rabbitmq-3
+    hostname: rabbit3
+    restart: unless-stopped
+    environment:
+      RABBITMQ_ERLANG_COOKIE: ${RABBITMQ_ERLANG_COOKIE:-jokerarena-p4-cookie}
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-jokerarena}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Defina RABBITMQ_PASSWORD en .env}
+    volumes:
+      - p4-rabbit3:/var/lib/rabbitmq
+      - ./broker/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/10-cluster.conf:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 20s
+    networks:
+      - broker-net
+
+  # --------------------------------------------------------------------------
+  # Interoperabilidad (R4) · Prometheus recolecta /metrics de todos los servicios
+  # --------------------------------------------------------------------------
+  jokerarena-prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: jokerarena-prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=2h
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - p4-prometheus:/prometheus
+    networks:
+      - app-net
+
+volumes:
+  p4-redis-replica:
+  p4-rabbit2:
+  p4-rabbit3:
+  p4-prometheus:
