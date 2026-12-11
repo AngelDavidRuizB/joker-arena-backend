@@ -46,6 +46,37 @@ export function buildApp(service: LiveopsService, health: HealthChecks, requireA
     return { status: Object.values(deps).every((s) => s === "ok") ? "ok" : "degraded", service: "liveops-rules-ms", deps };
   });
 
+  // Readiness (balanceador y descubrimiento): PostgreSQL es la fuente de verdad del ruleset.
+  app.get("/ready", { logLevel: "warn" }, async (_req, reply) => {
+    const [postgres, redis, rabbitmq] = await Promise.all([health.postgres(), health.redis(), health.rabbitmq()]);
+    const reasons = postgres === "down" ? ["postgres_down"] : [];
+    if (reasons.length > 0) reply.header("Retry-After", "5");
+    return reply.code(reasons.length > 0 ? 503 : 200).send({
+      status: reasons.length > 0 ? "not_ready" : "ready",
+      service: "liveops-rules-ms",
+      deps: { postgres, redis: redis === "ok" ? "ok" : "degraded", rabbitmq: rabbitmq === "ok" ? "ok" : "degraded" },
+      reasons,
+    });
+  });
+
+  // Interoperabilidad (Prototipo 4): estado en formato de texto Prometheus.
+  app.get("/metrics", { logLevel: "warn" }, async (_req, reply) => {
+    const [postgres, redis, rabbitmq] = await Promise.all([health.postgres(), health.redis(), health.rabbitmq()]);
+    const up = (s: DepStatus): number => (s === "ok" ? 1 : 0);
+    const lines = [
+      "# HELP jokerarena_liveops_postgres_up PostgreSQL responde (1) o no (0).",
+      "# TYPE jokerarena_liveops_postgres_up gauge",
+      `jokerarena_liveops_postgres_up ${up(postgres)}`,
+      "# HELP jokerarena_liveops_redis_up Redis responde (1) o no (0).",
+      "# TYPE jokerarena_liveops_redis_up gauge",
+      `jokerarena_liveops_redis_up ${up(redis)}`,
+      "# HELP jokerarena_liveops_broker_up Broker AMQP conectado (1) o no (0).",
+      "# TYPE jokerarena_liveops_broker_up gauge",
+      `jokerarena_liveops_broker_up ${up(rabbitmq)}`,
+    ];
+    return reply.header("Content-Type", "text/plain; version=0.0.4; charset=utf-8").send(`${lines.join("\n")}\n`);
+  });
+
   app.get("/liveops/ruleset", async () => service.current());
 
   app.put<{ Body: Record<string, unknown> }>("/liveops/ruleset", async (req) => {

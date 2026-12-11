@@ -10,7 +10,7 @@ from typing import Optional
 import jwt
 from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
 from .config import Settings, settings as default_settings
@@ -349,6 +349,59 @@ def create_app(services: Optional[Services] = None, cfg: Settings = default_sett
         deps["rabbitmq"] = "ok" if s.publisher.connected else "down"
         status = "ok" if all(v == "ok" for v in deps.values()) else "degraded"
         return {"status": status, "service": SERVICE, "deps": deps}
+
+    @app.get("/ready")
+    async def ready(s: Services = Depends(svc)):
+        """Readiness para el balanceador: 503 si PostgreSQL no responde.
+
+        Redis y el broker son auxiliares (el diseño es *fail-open*: sin ellos se puede iniciar
+        sesión), así que su caída se reporta como degradada y no retira la instancia.
+        """
+        deps = {}
+        try:
+            await s.players.ping()
+            deps["postgres"] = "ok"
+        except Exception:  # noqa: BLE001
+            deps["postgres"] = "down"
+        try:
+            await s.sessions.ping()
+            deps["redis"] = "ok"
+        except Exception:  # noqa: BLE001
+            deps["redis"] = "degraded"
+        deps["rabbitmq"] = "ok" if s.publisher.connected else "degraded"
+        reasons = ["postgres_down"] if deps["postgres"] == "down" else []
+        payload = {
+            "status": "not_ready" if reasons else "ready",
+            "service": SERVICE,
+            "deps": deps,
+            "reasons": reasons,
+        }
+        return JSONResponse(status_code=503 if reasons else 200, content=payload)
+
+    @app.get("/metrics")
+    async def metrics(s: Services = Depends(svc)):
+        """Estado de las dependencias en formato Prometheus (interoperabilidad del P4)."""
+        def gauge(name: str, help_text: str, value: float) -> list:
+            return [f"# HELP {name} {help_text}", f"# TYPE {name} gauge", f"{name} {value}"]
+
+        lines = []
+        try:
+            await s.players.ping()
+            lines += gauge("jokerarena_auth_postgres_up", "PostgreSQL responde (1) o no (0).", 1)
+        except Exception:  # noqa: BLE001
+            lines += gauge("jokerarena_auth_postgres_up", "PostgreSQL responde (1) o no (0).", 0)
+        try:
+            await s.sessions.ping()
+            lines += gauge("jokerarena_auth_redis_up", "Redis responde (1) o no (0).", 1)
+        except Exception:  # noqa: BLE001
+            lines += gauge("jokerarena_auth_redis_up", "Redis responde (1) o no (0).", 0)
+        lines += gauge("jokerarena_auth_broker_up", "Broker AMQP conectado (1) o no (0).",
+                       1 if s.publisher.connected else 0)
+        lines += gauge("jokerarena_auth_max_failed_attempts", "Intentos fallidos antes de bloquear.",
+                       float(s.cfg.max_failed_attempts))
+        lines += gauge("jokerarena_auth_lockout_seconds", "Duración del bloqueo de cuenta, en segundos.",
+                       float(s.cfg.lockout_seconds))
+        return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
     return app
 
