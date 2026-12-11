@@ -42,10 +42,10 @@ for cont in $($COMPOSE ps --format '{{.Name}}'); do
   case "$st" in *healthy*) [[ "$st" == *unhealthy* ]] && bad "$cont: $st" || ok "$cont: $st";; *) bad "$cont: $st";; esac
 done
 n=$($COMPOSE ps --format '{{.Name}}' | wc -l)
-# 15 = 8 servicios de lógica + gateway + reverse proxy + 4 datos + broker.
+# 16 = 8 servicios de lógica + balanceador + gateway + reverse proxy + 4 datos + broker.
 # El cliente web (Next.js SSR) vive en el repositorio joker-arena-frontend.
-[ "$n" -ge 15 ] && ok "$n contenedores (8 lógica + gateway + reverse proxy + 4 datos + broker)" \
-  || bad "se esperaban al menos 15 contenedores, hay $n"
+[ "$n" -ge 16 ] && ok "$n contenedores (8 lógica + balanceador + gateway + reverse proxy + 4 datos + broker)" \
+  || bad "se esperaban al menos 16 contenedores, hay $n"
 
 echo "4. Borde: Secure Channel (escenario 1) y Reverse Proxy (escenario 2)"
 c -o /dev/null "$BASE/health" && ok "https://localhost responde y el certificado es válido para la CA local" \

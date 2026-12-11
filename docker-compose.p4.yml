@@ -19,8 +19,9 @@
 name: jokerarena
 
 include:
+  # El P2 ya incluye el balanceador (lb/compose.yml), que es la única pieza nueva que
+  # necesita la topología del P3 para seguir funcionando con el gateway actualizado.
   - docker-compose.p2.yml
-  - lb/compose.yml
 
 services:
   # --------------------------------------------------------------------------
