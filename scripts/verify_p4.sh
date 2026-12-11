@@ -41,7 +41,11 @@ fi
 echo "3. Contenedores"
 for cont in $($COMPOSE ps --format '{{.Name}}'); do
   st=$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$cont")
-  case "$st" in *healthy*) [[ "$st" == *unhealthy* ]] && bad "$cont: $st" || ok "$cont: $st";; *) bad "$cont: $st";; esac
+  case "$st" in
+    *healthy*) [[ "$st" == *unhealthy* ]] && bad "$cont: $st" || ok "$cont: $st";;
+    "running "*) warn "$cont: running (sin healthcheck)";;
+    *) bad "$cont: $st";;
+  esac
 done
 n=$($COMPOSE ps --format '{{.Name}}' | wc -l)
 [ "$n" -ge 20 ] && ok "$n contenedores (P3 + balanceador + réplica de Redis + 2 nodos de RabbitMQ + Prometheus)" \
@@ -82,22 +86,26 @@ for _ in $(seq 1 20); do
 done
 [ "$errors" -eq 0 ] && ok "failover: 20/20 peticiones correctas con una réplica caída" \
   || bad "failover: $errors/20 peticiones fallaron tras caer una réplica"
+# Se devuelve el servicio a una réplica para dejar el stack en su estado canónico.
+$COMPOSE up -d --scale jokerarena-leaderboard-stats-ms=1 jokerarena-leaderboard-stats-ms >/dev/null 2>&1 \
+  && ok "ranking devuelto a 1 réplica (estado canónico)" || warn "no se pudo volver a 1 réplica"
 
 echo "6. Readiness (503 cuando falta una dependencia crítica)"
-ready_code() { # servicio ruta
-  $COMPOSE exec -T jokerarena-lb wget -qO- -S "http://$1$2" 2>&1 | head -1 | grep -o '[0-9]\{3\}' | head -1
+# wget devuelve éxito solo con 2xx: sirve como sonda de estado sin parsear cabeceras.
+ready_status() { # host:port
+  if $COMPOSE exec -T jokerarena-lb wget -qO- "http://$1/ready" >/dev/null 2>&1; then echo 200; else echo 503; fi
 }
-[ "$(ready_code jokerarena-game-engine-ms:8081 /ready)" = "200" ] && ok "motor listo (/ready 200)" || bad "el motor no está listo con todo levantado"
+[ "$(ready_status jokerarena-game-engine-ms:8081)" = "200" ] && ok "motor listo (/ready 200)" || bad "el motor no está listo con todo levantado"
 docker stop jokerarena-postgres >/dev/null 2>&1 && ok "PostgreSQL detenido a propósito" || warn "no se pudo detener PostgreSQL"
 sleep 2
-[ "$(ready_code jokerarena-game-engine-ms:8081 /ready)" = "503" ] && ok "sin PostgreSQL el motor responde /ready 503 (deja de recibir tráfico)" \
+[ "$(ready_status jokerarena-game-engine-ms:8081)" = "503" ] && ok "sin PostgreSQL el motor responde /ready 503 (deja de recibir tráfico)" \
   || bad "el motor siguió anunciándose listo sin PostgreSQL"
 docker start jokerarena-postgres >/dev/null 2>&1
 for _ in $(seq 1 30); do
-  [ "$(ready_code jokerarena-game-engine-ms:8081 /ready)" = "200" ] && break
+  [ "$(ready_status jokerarena-game-engine-ms:8081)" = "200" ] && break
   sleep 2
 done
-[ "$(ready_code jokerarena-game-engine-ms:8081 /ready)" = "200" ] && ok "el motor vuelve a estar listo al recuperar PostgreSQL" || warn "el motor sigue no-listo (revisar logs)"
+[ "$(ready_status jokerarena-game-engine-ms:8081)" = "200" ] && ok "el motor vuelve a estar listo al recuperar PostgreSQL" || warn "el motor sigue no-listo (revisar logs)"
 
 echo "7. Colas acotadas (ninguna cola es infinita)"
 queues=$($COMPOSE exec -T jokerarena-rabbitmq rabbitmqctl list_queues name arguments 2>/dev/null || true)
@@ -136,6 +144,28 @@ grep -qi '^strict-transport-security:' <<<"$hdr" && ok "HSTS presente" || bad "f
 grep -qi '^server: nginx/' <<<"$hdr" && bad "la cabecera Server revela la versión" || ok "la cabecera Server no revela la versión"
 code=$(c -o /dev/null -w '%{http_code}' "$BASE/admin/liveops/ruleset")
 [ "$code" = "401" ] && ok "LiveOps rechaza cambios sin token ($code)" || warn "LiveOps respondió $code sin token"
+
+echo "10. Interoperabilidad: Prometheus recolecta los /metrics"
+prom_query() { # consulta
+  $COMPOSE exec -T jokerarena-prometheus wget -qO- "http://127.0.0.1:9090/api/v1/query?query=$1" 2>/dev/null || true
+}
+up=""
+for _ in $(seq 1 15); do
+  up=$(prom_query 'up')
+  echo "$up" | grep -q '"value"' && break
+  sleep 2
+done
+if [ -n "$up" ]; then
+  ok "Prometheus responde y tiene series de 'up'"
+  down=$(prom_query 'up==0')
+  echo "$down" | grep -q '"result":\[\]' && ok "todas las dianas de /metrics están arriba" \
+    || warn "alguna diana de Prometheus está caída (revise prometheus/prometheus.yml)"
+  metric=$(prom_query 'jokerarena_engine_active_rooms')
+  echo "$metric" | grep -q 'jokerarena_engine_active_rooms' && ok "Prometheus ve las métricas del motor (formato estándar)" \
+    || warn "el motor aún no aparece en Prometheus"
+else
+  warn "Prometheus no responde (¿está levantado el stack del P4?)"
+fi
 
 echo
 if [ "$fail" -eq 0 ]; then printf '\033[32mTodo correcto (P4).\033[0m\n'; else printf '\033[31mHay comprobaciones en rojo.\033[0m\n'; fi

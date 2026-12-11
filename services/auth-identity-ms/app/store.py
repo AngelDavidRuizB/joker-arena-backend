@@ -7,6 +7,8 @@ from typing import Optional, Protocol
 import asyncpg
 import redis.asyncio as aioredis
 
+from .redis_client import create_redis
+
 
 @dataclass
 class Player:
@@ -130,7 +132,8 @@ class PostgresPlayerStore:
 
 class RedisSessionStore:
     def __init__(self, url: str):
-        self.client = aioredis.from_url(url, socket_connect_timeout=2, socket_timeout=2)
+        # Sentinel si REDIS_SENTINELS está definido (warm spare del P4).
+        self.client = create_redis(url)
 
     async def start(self, jti: str, player_id: str, ttl: int) -> None:
         await self.client.set(f"auth:session:{jti}", player_id, ex=ttl)
@@ -158,7 +161,8 @@ class RedisLoginThrottle:
     """
 
     def __init__(self, url: str):
-        self.client = aioredis.from_url(url, socket_connect_timeout=2, socket_timeout=2)
+        # Sentinel si REDIS_SENTINELS está definido (warm spare del P4).
+        self.client = create_redis(url)
 
     @staticmethod
     def _fail_key(alias: str) -> str:

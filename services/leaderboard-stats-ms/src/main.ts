@@ -1,5 +1,5 @@
 import pino from "pino";
-import { RedisCache } from "./cache";
+import { parseSentinels, RedisCache } from "./cache";
 import { loadConfig } from "./config";
 import { Neo4jLeaderboardRepository, createNeo4jDriver } from "./graph/neo4j.repository";
 import { SERVICE_NAME, buildApp, type DepStatus } from "./http/app";
@@ -15,7 +15,7 @@ async function main(): Promise<void> {
   const repo = new Neo4jLeaderboardRepository(
     createNeo4jDriver(config.neo4jUrl, config.neo4jUser, config.neo4jPassword),
   );
-  const cache = new RedisCache(config.redisUrl);
+  const cache = new RedisCache(config.redisUrl, parseSentinels(config.redisSentinels), config.redisMasterName);
   const service = new LeaderboardService(repo, cache, logger, config.cacheTtlSeconds);
   const consumer = new EventConsumer(config.rabbitmqUrl, config.exchange, service, logger);
 

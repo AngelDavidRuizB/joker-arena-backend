@@ -61,6 +61,12 @@ services:
     depends_on:
       jokerarena-redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "26379", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
     networks:
       - redis-net
 
@@ -130,8 +136,33 @@ services:
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - p4-prometheus:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/healthy"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
     networks:
       - app-net
+
+  # --------------------------------------------------------------------------
+  # Replicación (R3-S1) · los servicios con Redis descubren el primario por Sentinel,
+  # así la promoción de la réplica no los deja escribiendo en un nodo de solo lectura.
+  # --------------------------------------------------------------------------
+  jokerarena-auth-identity-ms:
+    environment:
+      REDIS_SENTINELS: ${REDIS_SENTINELS:-jokerarena-redis-sentinel:26379}
+      REDIS_MASTER_NAME: ${REDIS_MASTER_NAME:-jokerarena-master}
+
+  jokerarena-leaderboard-stats-ms:
+    environment:
+      REDIS_SENTINELS: ${REDIS_SENTINELS:-jokerarena-redis-sentinel:26379}
+      REDIS_MASTER_NAME: ${REDIS_MASTER_NAME:-jokerarena-master}
+
+  jokerarena-liveops-rules-ms:
+    environment:
+      REDIS_SENTINELS: ${REDIS_SENTINELS:-jokerarena-redis-sentinel:26379}
+      REDIS_MASTER_NAME: ${REDIS_MASTER_NAME:-jokerarena-master}
 
 volumes:
   p4-redis-replica:

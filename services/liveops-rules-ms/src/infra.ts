@@ -14,10 +14,32 @@ export interface RulesetCache {
   close(): Promise<void>;
 }
 
+/** Dirección de un Sentinel (patrón de replicación del P4). */
+export interface SentinelAddress {
+  host: string;
+  port: number;
+}
+
+/** `REDIS_SENTINELS="host:port,host:port"` → direcciones de Sentinel. */
+export function parseSentinels(raw: string | undefined): SentinelAddress[] {
+  return (raw ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const [host, port] = entry.split(":");
+      return { host, port: Number(port ?? 6379) || 6379 };
+    });
+}
+
 export class RedisRulesetCache implements RulesetCache {
   private readonly client: Redis;
-  constructor(url: string) {
-    this.client = new Redis(url, { enableOfflineQueue: false, maxRetriesPerRequest: 1, connectTimeout: 3_000 });
+  constructor(url: string, sentinels: SentinelAddress[] = [], masterName = "jokerarena-master") {
+    const options = { enableOfflineQueue: false, maxRetriesPerRequest: 1, connectTimeout: 3_000 };
+    // Con Sentinel el cliente descubre al primario vigente y sobrevive a un failover.
+    this.client = sentinels.length > 0
+      ? new Redis({ ...options, sentinels, name: masterName })
+      : new Redis(url, options);
     this.client.on("error", () => undefined);
   }
   async get(): Promise<Ruleset | null> {
