@@ -1,0 +1,8 @@
+﻿{
+    "replica_detenida":  "ac30a0a3d76b25d9a90eefd9b7e912439dcd6c90cad3cc225f4a83ea7e0b5918",
+    "reintentos_lb":  17,
+    "lineas_lb":  90916,
+    "hora_utc":  "2026-12-14T23:47:16.4888635Z",
+    "segundo":  20,
+    "respuestas_5xx_lb":  0
+}

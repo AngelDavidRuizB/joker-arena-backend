@@ -1,0 +1,16 @@
+﻿{
+    "hilos":  12,
+    "ram_gib":  23.7,
+    "so":  "Microsoft Windows 11 Home Single Language (build 26300)",
+    "fecha":  "2026-12-14 18:32",
+    "docker_mem_gib":  11.5,
+    "cpu":  "13th Gen Intel(R) Core(TM) i5-13420H",
+    "nucleos":  8,
+    "k6":  "k6.exe v2.4.0 (commit/dd9395906d, go1.26.11, windows/amd64)",
+    "vus":  100,
+    "docker":  "Docker Desktop, Engine 29.6.1",
+    "docker_cpus":  "12",
+    "base_url":  "https://localhost",
+    "compose":  "docker-compose.p4.yml",
+    "duracion_corrida":  "30s"
+}

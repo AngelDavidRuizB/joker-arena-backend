@@ -1,0 +1,10 @@
+# Override del P4: Servicio de Ranking sin cache (ni Redis directo ni Sentinel).
+# El servicio esta hecho para funcionar sin Redis (safeCache), asi que cada peticion
+# va a Neo4j. Se usa solo en las pruebas de carga (perf/http/run_lb.ps1).
+#   docker compose -f docker-compose.p4.yml -f perf/http/sin-cache/compose.sin-cache.p4.yml up -d --no-deps jokerarena-leaderboard-stats-ms
+# Para restaurar: el mismo comando sin el segundo -f.
+services:
+  jokerarena-leaderboard-stats-ms:
+    environment:
+      REDIS_URL: redis://127.0.0.1:1/0
+      REDIS_SENTINELS: ""
