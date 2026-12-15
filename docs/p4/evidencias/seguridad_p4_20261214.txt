@@ -1,0 +1,80 @@
+0. Precondiciones
+  [32m✔[0m docker-compose.p4.yml es válido
+  [32m✔[0m CA local en edge/certs/jokerarena-ca.crt
+  [32m✔[0m https://localhost/health → 200 (stack arriba)
+  [32m✔[0m 21 contenedores del P4 en ejecución
+  [32m✔[0m jugador de prueba registrado (sec29516)
+1. Borde (escenarios 1 y 2) con los contenedores nuevos del P4
+  [32m✔[0m solo el reverse proxy publica puertos (21 contenedores)
+  [32m✔[0m puerto 9000 (balanceador) cerrado en el host
+  [32m✔[0m puerto 9090 (Prometheus) cerrado en el host
+  [32m✔[0m puerto 26379 (Sentinel) cerrado en el host
+  [32m✔[0m puerto 6379 (Redis) cerrado en el host
+  [32m✔[0m puerto 5672 (RabbitMQ) cerrado en el host
+  [32m✔[0m puerto 15672 (consola-RabbitMQ) cerrado en el host
+  [32m✔[0m puerto 8080 (gateway) cerrado en el host
+  [32m✔[0m https://localhost/metrics no expone métricas internas
+  [32m✔[0m telemetría del contrato sigue disponible: /api/telemetry/matches → 200
+  [32m✔[0m un jugador no alcanza el monitor por /api/telemetry: /api/telemetry/admin/cluster/snapshot → 404
+  [32m✔[0m un jugador no alcanza Identidad por /api/telemetry (saltaría el rate limit): /api/telemetry/auth/me → 404
+  [32m✔[0m /metrics del balanceador no se publica: /api/telemetry/metrics → 404
+  [32m✔[0m el Servicio de Oponente no se publica: /api/telemetry/bot/decide → 404
+  [32m✔[0m el monitor sigue exigiendo rol admin: /admin/cluster/snapshot → 403
+  [32m✔[0m LiveOps sin token: /admin/liveops/ruleset → 401
+2. Segmentación (escenario 3) de los contenedores nuevos
+  [32m✔[0m jokerarena-lb solo en: app-net
+  [32m✔[0m jokerarena-prometheus solo en: app-net
+  [32m✔[0m jokerarena-redis-replica solo en: redis-net
+  [32m✔[0m jokerarena-redis-sentinel solo en: redis-net
+  [32m✔[0m jokerarena-rabbitmq solo en: broker-net
+  [32m✔[0m jokerarena-rabbitmq-2 solo en: broker-net
+  [32m✔[0m jokerarena-rabbitmq-3 solo en: broker-net
+  [32m✔[0m jokerarena-gateway solo en: app-net edge-net
+  [32m✔[0m jokerarena-lb resuelve jokerarena-gateway (acceso legítimo)
+  [32m✔[0m jokerarena-lb no llega a jokerarena-postgres
+  [32m✔[0m jokerarena-lb no llega a jokerarena-redis
+  [32m✔[0m jokerarena-lb no llega a jokerarena-rabbitmq
+  [32m✔[0m jokerarena-lb no llega a jokerarena-mongo
+  [32m✔[0m jokerarena-prometheus resuelve jokerarena-lb (acceso legítimo)
+  [32m✔[0m jokerarena-prometheus no llega a jokerarena-postgres
+  [32m✔[0m jokerarena-prometheus no llega a jokerarena-redis
+  [32m✔[0m jokerarena-prometheus no llega a jokerarena-neo4j
+  [32m✔[0m jokerarena-redis-sentinel resuelve jokerarena-redis (acceso legítimo)
+  [32m✔[0m jokerarena-redis-sentinel no llega a jokerarena-postgres
+  [32m✔[0m jokerarena-redis-sentinel no llega a jokerarena-gateway
+  [32m✔[0m jokerarena-redis-sentinel no llega a jokerarena-rabbitmq
+  [32m✔[0m jokerarena-bot-ai-ms resuelve jokerarena-lb (acceso legítimo)
+  [32m✔[0m jokerarena-bot-ai-ms no llega a jokerarena-postgres
+  [32m✔[0m jokerarena-bot-ai-ms no llega a jokerarena-redis-replica
+  [32m✔[0m app-net es interna
+  [32m✔[0m broker-net es interna
+  [32m✔[0m pg-net es interna
+  [32m✔[0m redis-net es interna
+  [32m✔[0m mongo-net es interna
+  [32m✔[0m neo4j-net es interna
+  [32m✔[0m el P4 no agregó redes nuevas (siguen siendo 7)
+3. Rate limit del login a través de reverse proxy → gateway → balanceador (escenario 4)
+  [32m✔[0m ráfaga de 60 intentos en paralelo: 42 llegaron al servicio y 18 recibieron 503 (limit_req del gateway)
+  [32m✔[0m el gateway cuenta por la IP del cliente (172.20.0.1 2026/12/15 ) y no por la del reverse proxy (172.20.0.3)
+4. Identidad con 2 réplicas detrás del balanceador (escenario 4)
+  [32m✔[0m Servicio de Identidad escalado a 2 réplicas
+  [32m✔[0m 2 réplicas de Identidad healthy
+  [32m✔[0m las 2 réplicas publican la misma llave (kid a9d21950983a59c7, volumen compartido)
+  [32m✔[0m un mismo token es válido en ambas réplicas (10/10 en /api/auth/me)
+  [32m✔[0m cierre de sesión (204) respetado por las 2 réplicas (6/6 → 401; revocación en Redis)
+  [32m✔[0m quinto fallo con 2 réplicas → 423 (el contador es compartido en Redis)
+  [32m✔[0m con la contraseña correcta sigue bloqueada → 423
+  [32m✔[0m los intentos se repartieron entre 2 réplicas (log del balanceador) y el bloqueo igual se aplicó
+  [32m✔[0m el bloqueo está en el primario y en el warm spare: un failover de Redis no desbloquea la cuenta
+  [32m✔[0m bloqueos de prueba limpiados en el primario (jokerarena-redis)
+  [32m✔[0m Identidad devuelta a 1 réplica (estado canónico)
+5. Zero Trust en Reglas también a través del balanceador (escenario 5)
+  [32m✔[0m PUT directo a Reglas sin token desde app-net → 401
+  [32m✔[0m PUT a Reglas por el balanceador (saltándose el gateway) sin token → 401
+  [32m✔[0m PUT por el balanceador con token de jugador → 403
+  [32m✔[0m el ruleset sigue en la versión 1 (no se creó ninguna versión)
+6. Los tokens no quedan en los logs (escenarios 1 y 5)
+  [32m✔[0m WSS /ws/JKR-7FR2 por reverse proxy → gateway → balanceador → 101
+  [32m✔[0m el token del jugador aparece 0 veces en los logs del reverse proxy, el gateway y el balanceador
+
+[32mSeguridad del P3 re-asegurada sobre el P4.[0m
