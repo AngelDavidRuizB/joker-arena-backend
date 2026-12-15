@@ -16,6 +16,11 @@ services:
       REDIS_URL: redis://jokerarena-redis:6379/0
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-jokerarena}:${RABBITMQ_PASSWORD}@jokerarena-rabbitmq:5672/
       LEADERBOARD_CACHE_TTL_SECONDS: ${LEADERBOARD_CACHE_TTL_SECONDS:-30}
+      # Colas acotadas (P4).
+      QUEUE_MAX_LENGTH: ${QUEUE_MAX_LENGTH:-50000}
+      QUEUE_MAX_BYTES: ${QUEUE_MAX_BYTES:-67108864}
+      QUEUE_TYPE: ${QUEUE_TYPE:-classic}
+      EVENTS_DLX: ${EVENTS_DLX:-jokerarena.events.dlx}
     depends_on:
       jokerarena-neo4j:
         condition: service_healthy

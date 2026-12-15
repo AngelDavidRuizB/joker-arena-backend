@@ -1,0 +1,154 @@
+{
+    "metrics": {
+        "checks": {
+            "passes": 110482,
+            "fails": 0,
+            "value": 1
+        },
+        "http_req_failed": {
+            "passes": 0,
+            "fails": 55241,
+            "thresholds": {
+                "rate<0.01": false
+            },
+            "value": 0
+        },
+        "http_req_sending": {
+            "p(95)": 0.5386,
+            "p(99)": 0.6572799999999995,
+            "avg": 0.0720715881320035,
+            "min": 0,
+            "med": 0,
+            "max": 3.2551,
+            "p(90)": 0.5206
+        },
+        "ranking_cache_hit": {
+            "passes": 55231,
+            "fails": 10,
+            "value": 0.9998189750366575
+        },
+        "http_req_duration": {
+            "avg": 5.2130792328161215,
+            "min": 0.5074,
+            "med": 4.8158,
+            "max": 146.3495,
+            "p(90)": 7.182,
+            "p(95)": 8.2836,
+            "p(99)": 11.056519999999988,
+            "thresholds": {
+                "p(95)<500": false
+            }
+        },
+        "http_req_duration{expected_response:true}": {
+            "p(99)": 11.056519999999988,
+            "avg": 5.2130792328161215,
+            "min": 0.5074,
+            "med": 4.8158,
+            "max": 146.3495,
+            "p(90)": 7.182,
+            "p(95)": 8.2836
+        },
+        "http_req_connecting": {
+            "avg": 0.0008068355026158104,
+            "min": 0,
+            "med": 0,
+            "max": 1.5751,
+            "p(90)": 0,
+            "p(95)": 0,
+            "p(99)": 0
+        },
+        "http_reqs": {
+            "count": 55241,
+            "rate": 1841.0899937993652
+        },
+        "http_req_waiting": {
+            "p(90)": 7.0268,
+            "p(95)": 8.1284,
+            "p(99)": 10.92248,
+            "avg": 5.073207394869645,
+            "min": 0.5074,
+            "med": 4.7587,
+            "max": 146.3495
+        },
+        "http_req_tls_handshaking": {
+            "avg": 0.006307612099708549,
+            "min": 0,
+            "med": 0,
+            "max": 25.3976,
+            "p(90)": 0,
+            "p(95)": 0,
+            "p(99)": 0
+        },
+        "iterations": {
+            "count": 55241,
+            "rate": 1841.0899937993652
+        },
+        "data_sent": {
+            "rate": 86016.60704434873,
+            "count": 2580886
+        },
+        "iteration_duration": {
+            "med": 4.947,
+            "max": 198.4925,
+            "p(90)": 7.4539,
+            "p(95)": 8.5564,
+            "p(99)": 11.275499999999997,
+            "avg": 5.415056061620795,
+            "min": 1.06
+        },
+        "vus_max": {
+            "max": 10,
+            "value": 10,
+            "min": 10
+        },
+        "http_req_blocked": {
+            "max": 52.143,
+            "p(90)": 0,
+            "p(95)": 0,
+            "p(99)": 0,
+            "avg": 0.012249646096196665,
+            "min": 0,
+            "med": 0
+        },
+        "data_received": {
+            "count": 88677829,
+            "rate": 2955483.493125598
+        },
+        "vus": {
+            "value": 10,
+            "min": 10,
+            "max": 10
+        },
+        "http_req_receiving": {
+            "min": 0,
+            "med": 0,
+            "max": 6.1812,
+            "p(90)": 0.519,
+            "p(95)": 0.5384,
+            "p(99)": 0.6273999999999985,
+            "avg": 0.06780024981444945
+        }
+    },
+    "root_group": {
+        "path": "",
+        "id": "d41d8cd98f00b204e9800998ecf8427e",
+        "groups": {},
+        "checks": {
+            "ranking responde 200": {
+                "name": "ranking responde 200",
+                "path": "::ranking responde 200",
+                "id": "d69edd92b2561d082a370fc3fa041dbb",
+                "passes": 55241,
+                "fails": 0
+            },
+            "ranking trae jugadores": {
+                "fails": 0,
+                "name": "ranking trae jugadores",
+                "path": "::ranking trae jugadores",
+                "id": "3b8adebb1e0374f5a11d229258e48259",
+                "passes": 55241
+            }
+        },
+        "name": ""
+    }
+}

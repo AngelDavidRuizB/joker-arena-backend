@@ -2,7 +2,6 @@
 services:
   jokerarena-liveops-rules-ms:
     build: .
-    container_name: jokerarena-liveops-rules-ms
     restart: unless-stopped
     environment:
       PORT: 8087

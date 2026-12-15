@@ -43,9 +43,10 @@ ENV/
 .DS_Store
 Thumbs.db
 
-# Large binaries & documents
+# Large binaries & documents (excepción: el artefacto entregable p4_2b.pdf se versiona)
 *.docx
 *.pdf
+!docs/p4/*.pdf
 
 # Sub-repositorios de clientes
 # (el cliente web SSR vive en ../joker-arena-frontend)

@@ -2,7 +2,6 @@
 services:
   jokerarena-auth-identity-ms:
     build: .
-    container_name: jokerarena-auth-identity-ms
     restart: unless-stopped
     environment:
       PORT: 8082

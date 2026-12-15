@@ -8,6 +8,10 @@ export interface Config {
   neo4jUser: string;
   neo4jPassword: string;
   redisUrl: string;
+  /** `REDIS_SENTINELS="host:port,host:port"` (P4): descubrimiento del primario vía Sentinel. */
+  redisSentinels: string;
+  /** Nombre del primario vigilado por Sentinel. */
+  redisMasterName: string;
   rabbitmqUrl: string;
   exchange: string;
   cacheTtlSeconds: number;
@@ -30,6 +34,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     neo4jUser: env.NEO4J_USER ?? "neo4j",
     neo4jPassword: env.NEO4J_PASSWORD ?? "",
     redisUrl: env.REDIS_URL ?? "redis://jokerarena-redis:6379/0",
+    redisSentinels: env.REDIS_SENTINELS ?? "",
+    redisMasterName: env.REDIS_MASTER_NAME ?? "jokerarena-master",
     rabbitmqUrl: env.RABBITMQ_URL ?? "amqp://guest:guest@jokerarena-rabbitmq:5672/",
     exchange: env.RABBITMQ_EXCHANGE ?? "jokerarena.events",
     cacheTtlSeconds: int(env.LEADERBOARD_CACHE_TTL_SECONDS, 30, "LEADERBOARD_CACHE_TTL_SECONDS"),

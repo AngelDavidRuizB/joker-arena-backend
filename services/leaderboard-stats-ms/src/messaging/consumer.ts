@@ -9,6 +9,29 @@ export const QUEUES = [
   { name: "leaderboard-stats-ms.matches", routingKey: ROUTING_KEYS.matchEnded },
 ] as const;
 
+/** Cola de descarte: los mensajes fuera de contrato se inspeccionan, no desaparecen. */
+export const DLX = process.env.EVENTS_DLX ?? "jokerarena.events.dlx";
+
+function positive(value: string | undefined, fallback: number): number {
+  const n = Number(value);
+  return value === undefined || value === "" || !Number.isInteger(n) || n <= 0 ? fallback : n;
+}
+
+/**
+ * Argumentos de las colas: cota de mensajes y de bytes, política de desborde y DLX.
+ * Prototipo 4: ninguna cola del sistema puede crecer sin límite.
+ */
+export function queueArguments(env: NodeJS.ProcessEnv = process.env): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    "x-max-length": positive(env.QUEUE_MAX_LENGTH, 50_000),
+    "x-max-length-bytes": positive(env.QUEUE_MAX_BYTES, 64 * 1024 * 1024),
+    "x-overflow": env.QUEUE_OVERFLOW ?? "drop-head",
+    "x-dead-letter-exchange": env.EVENTS_DLX ?? DLX,
+  };
+  if ((env.QUEUE_TYPE ?? "classic").toLowerCase() === "quorum") args["x-queue-type"] = "quorum";
+  return args;
+}
+
 export type DeliveryOutcome = "ack" | "reject" | "retry";
 export type ConsumerStatus = "connecting" | "connected" | "disconnected";
 
@@ -54,6 +77,10 @@ export class EventConsumer {
   private reconnectTimer: NodeJS.Timeout | null = null;
   private attempt = 0;
   status: ConsumerStatus = "disconnected";
+  /** Contadores de backpressure expuestos en /metrics y /health. */
+  processed = 0;
+  rejected = 0;
+  retried = 0;
 
   constructor(
     private readonly url: string,
@@ -61,6 +88,16 @@ export class EventConsumer {
     private readonly service: LeaderboardService,
     private readonly logger: Logger,
   ) {}
+
+  stats() {
+    return {
+      queues: QUEUES.map((q) => q.name),
+      processed: this.processed,
+      rejected: this.rejected,
+      retried: this.retried,
+      limits: queueArguments(),
+    };
+  }
 
   start(): void {
     this.stopped = false;
@@ -76,9 +113,10 @@ export class EventConsumer {
       connection.on("close", () => this.onDisconnect());
       const channel = await connection.createChannel();
       await channel.assertExchange(this.exchange, "topic", { durable: true });
+      await channel.assertExchange(DLX, "topic", { durable: true });
       await channel.prefetch(10);
       for (const q of QUEUES) {
-        await channel.assertQueue(q.name, { durable: true });
+        await channel.assertQueue(q.name, { durable: true, arguments: queueArguments() });
         await channel.bindQueue(q.name, this.exchange, q.routingKey);
         await channel.consume(q.name, (msg) => void this.onMessage(channel, msg), { noAck: false });
       }
@@ -96,6 +134,9 @@ export class EventConsumer {
   private async onMessage(channel: Channel, msg: ConsumeMessage | null): Promise<void> {
     if (!msg) return; // la cola fue cancelada por el broker
     const outcome = await handleDelivery(msg.content, this.service, this.logger);
+    if (outcome === "ack") this.processed += 1;
+    else if (outcome === "reject") this.rejected += 1;
+    else this.retried += 1;
     try {
       if (outcome === "ack") channel.ack(msg);
       else if (outcome === "reject") channel.nack(msg, false, false);

@@ -2,7 +2,6 @@
 services:
   jokerarena-game-engine-ms:
     build: .
-    container_name: jokerarena-game-engine-ms
     restart: unless-stopped
     environment:
       PORT: 8081
@@ -15,6 +14,17 @@ services:
       BOT_AI_URL: http://jokerarena-bot-ai-ms:8084
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
       ROOM_IDLE_TIMEOUT: ${ROOM_IDLE_TIMEOUT:-15m}
+      # Límites de capacidad (P4): ninguna cola ni mapa del motor crece sin cota.
+      MAX_ACTIVE_ROOMS: ${MAX_ACTIVE_ROOMS:-500}
+      MAX_CLIENTS_PER_ROOM: ${MAX_CLIENTS_PER_ROOM:-8}
+      MAX_WS_CONNECTIONS: ${MAX_WS_CONNECTIONS:-2000}
+      WS_SEND_BUFFER: ${WS_SEND_BUFFER:-64}
+      ROOM_CMD_TIMEOUT: ${ROOM_CMD_TIMEOUT:-2s}
+      EVENT_QUEUE_SIZE: ${EVENT_QUEUE_SIZE:-1024}
+      QUEUE_MAX_LENGTH: ${QUEUE_MAX_LENGTH:-50000}
+      QUEUE_MAX_BYTES: ${QUEUE_MAX_BYTES:-67108864}
+      QUEUE_TYPE: ${QUEUE_TYPE:-classic}
+      EVENTS_DLX: ${EVENTS_DLX:-jokerarena.events.dlx}
     depends_on:
       jokerarena-postgres:
         condition: service_healthy

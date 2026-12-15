@@ -17,6 +17,8 @@ type Config struct {
 	RabbitPass  string
 	PostgresDSN string
 	RedisAddr   string
+	// MaxSubscribers bounds the number of open radar WebSockets (0 = unlimited).
+	MaxSubscribers int
 }
 
 // Probes lets tests replace the network probes.
@@ -106,17 +108,26 @@ func (c *Collector) Last() []byte {
 }
 
 // Subscribe registers a receiver of snapshots. Call the returned func to unsubscribe.
+// When the number of subscribers reaches Config.MaxSubscribers it returns a nil channel, so
+// the caller can close the client instead of growing the fan-out without limit.
 func (c *Collector) Subscribe() (<-chan []byte, func()) {
-	ch := make(chan []byte, 2)
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if max := c.cfg.MaxSubscribers; max > 0 && len(c.subs) >= max {
+		log.Printf("[WARN] radar at capacity (%d subscribers): new client rejected", max)
+		return nil, func() {}
+	}
+	ch := make(chan []byte, 2)
 	c.subs[ch] = struct{}{}
-	c.mu.Unlock()
 	return ch, func() {
 		c.mu.Lock()
 		delete(c.subs, ch)
 		c.mu.Unlock()
 	}
 }
+
+// MaxSubscribers returns the configured fan-out limit (0 = unlimited).
+func (c *Collector) MaxSubscribers() int { return c.cfg.MaxSubscribers }
 
 // Subscribers returns how many clients are connected.
 func (c *Collector) Subscribers() int {

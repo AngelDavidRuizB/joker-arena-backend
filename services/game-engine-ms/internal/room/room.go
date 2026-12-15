@@ -39,11 +39,24 @@ type Options struct {
 	Difficulty  string         // bot difficulty: easy | normal | hard
 	Resume      *MatchProgress // continue a match after an engine restart (nil: new match)
 
+	// Capacity limits (Prototype 4). Zero keeps the Prototype 3 behaviour (unbounded).
+	MaxClients   int           // concurrent connections of this room (players + spectators)
+	CmdTimeout   time.Duration // how long a caller waits to hand a command to the actor
+	CmdQueueSize int           // actor command buffer
+
 	// Integrations (all optional; nil keeps the standalone Prototype 1 behavior).
 	Publisher EventPublisher
 	Rules     RulesSource
 	Bot       BotDecider
 }
+
+// defaultCmdTimeout bounds the wait for the room actor, so a stuck actor can never hang a
+// WebSocket read loop forever.
+const defaultCmdTimeout = 2 * time.Second
+
+// defaultCmdQueueSize is the room actor's inbound buffer.
+const defaultCmdQueueSize = 64
+
 
 type cmdKind int
 
@@ -122,10 +135,14 @@ func newRoom(opts Options, persister Persister) *Room {
 	}
 
 	now := time.Now().UTC()
+	cmdQueue := opts.CmdQueueSize
+	if cmdQueue <= 0 {
+		cmdQueue = defaultCmdQueueSize
+	}
 	r := &Room{
 		opts:         opts,
 		persister:    persister,
-		cmds:         make(chan command, 64),
+		cmds:         make(chan command, cmdQueue),
 		done:         make(chan struct{}),
 		status:       models.StatusWaiting,
 		handsLeft:    InitialHands,
@@ -178,12 +195,23 @@ func (r *Room) HostID() string { return r.opts.Host.ID }
 // Stop terminates the actor goroutine and disconnects every client.
 func (r *Room) Stop() { r.stopOnce.Do(func() { close(r.done) }) }
 
-// Submit hands a command to the actor; it reports false once the room has stopped.
+// Submit hands a command to the actor; it reports false once the room has stopped or when
+// the actor does not accept the command within CmdTimeout (bounded wait: a stuck actor must
+// never block a WebSocket read loop indefinitely).
 func (r *Room) submit(c command) bool {
+	timeout := r.opts.CmdTimeout
+	if timeout <= 0 {
+		timeout = defaultCmdTimeout
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case r.cmds <- c:
 		return true
 	case <-r.done:
+		return false
+	case <-timer.C:
+		log.Printf("[WARN] room %s: command queue busy for %s, command dropped", r.opts.Code, timeout)
 		return false
 	}
 }
@@ -353,6 +381,12 @@ func (r *Room) sendError(cl *Client, code, msg string) {
 }
 
 func (r *Room) handleJoin(c command) {
+	// Bounded room: the actor is the only owner of r.clients, so this check is exact.
+	if maxClients := r.opts.MaxClients; maxClients > 0 && len(r.clients) >= maxClients {
+		r.sendError(c.client, ErrCodeRoomFull, "the room has reached the maximum number of connections")
+		c.client.Close()
+		return
+	}
 	r.mu.Lock()
 	known := false
 	for _, p := range r.players {

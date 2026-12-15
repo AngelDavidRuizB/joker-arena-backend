@@ -2,12 +2,16 @@
 services:
   jokerarena-rooms-lobby-ms:
     build: .
-    container_name: jokerarena-rooms-lobby-ms
     restart: unless-stopped
     environment:
       PORT: 8083
       POSTGRES_URL: postgres://svc_lobby:${LOBBY_DB_PASSWORD}@jokerarena-postgres:5432/${POSTGRES_DB:-jokerarena}
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-jokerarena}:${RABBITMQ_PASSWORD}@jokerarena-rabbitmq:5672/
+      # Cola acotada (P4).
+      QUEUE_MAX_LENGTH: ${QUEUE_MAX_LENGTH:-50000}
+      QUEUE_MAX_BYTES: ${QUEUE_MAX_BYTES:-67108864}
+      QUEUE_TYPE: ${QUEUE_TYPE:-classic}
+      EVENTS_DLX: ${EVENTS_DLX:-jokerarena.events.dlx}
     depends_on:
       jokerarena-postgres:
         condition: service_healthy

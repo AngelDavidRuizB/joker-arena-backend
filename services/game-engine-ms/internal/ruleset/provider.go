@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"game-engine-ms/internal/poker"
+	"game-engine-ms/internal/resilience"
 )
 
 // Provider holds the active ruleset behind a lock. Rooms read it at every hand, so a new
@@ -20,12 +21,23 @@ type Provider struct {
 	mu      sync.RWMutex
 	current poker.Ruleset
 	source  string
+	guard   *resilience.Guard // optional: circuit breaker + bulkhead for the LiveOps download
 }
 
 // NewProvider starts with the default (Prototype 1) ruleset.
 func NewProvider() *Provider {
-	return &Provider{current: poker.DefaultRuleset(), source: "default"}
+	return &Provider{
+		current: poker.DefaultRuleset(),
+		source:  "default",
+		guard: resilience.New(resilience.Options{
+			Name: "liveops-rules-ms", Failures: 3, Cooldown: 10 * time.Second,
+			Timeout: 3 * time.Second, Retries: 0, Concurrency: 4,
+		}),
+	}
 }
+
+// Guard exposes the guard of the LiveOps download (used by /metrics).
+func (p *Provider) Guard() *resilience.Guard { return p.guard }
 
 // Current returns a copy of the active ruleset.
 func (p *Provider) Current() poker.Ruleset {
@@ -65,24 +77,30 @@ func (p *Provider) ApplyJSON(body []byte, source string) error {
 	return p.Apply(rs, source)
 }
 
-// Seed fetches GET {baseURL}/liveops/ruleset once.
+// Seed fetches GET {baseURL}/liveops/ruleset once, under the resilience guard.
 func (p *Provider) Seed(ctx context.Context, client *http.Client, baseURL string) error {
 	url := strings.TrimRight(baseURL, "/") + "/liveops/ruleset"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("liveops answered %d", resp.StatusCode)
-	}
 	var rs poker.Ruleset
-	if err := json.NewDecoder(resp.Body).Decode(&rs); err != nil {
-		return fmt.Errorf("invalid ruleset from liveops: %w", err)
+	err := p.guard.Do(ctx, func(cctx context.Context) error {
+		req, err := http.NewRequestWithContext(cctx, http.MethodGet, url, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("liveops answered %d", resp.StatusCode)
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&rs); err != nil {
+			return fmt.Errorf("invalid ruleset from liveops: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	return p.Apply(rs, "liveops-http")
 }

@@ -6,7 +6,7 @@ from typing import Optional
 
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from .consumer import Consumer
 from .store import MongoStore
@@ -76,7 +76,59 @@ def create_app(store=None, consumer=None) -> FastAPI:
             deps["mongo"] = "down"
         c = request.app.state.consumer
         deps["rabbitmq"] = "ok" if c is not None and c.connected else "down"
-        return {"status": "ok" if all(v == "ok" for v in deps.values()) else "degraded", "service": SERVICE, "deps": deps}
+        status = "ok" if all(v == "ok" for v in deps.values()) else "degraded"
+        ingest = c.stats() if c is not None and hasattr(c, "stats") else {}
+        return {"status": status, "service": SERVICE, "deps": deps, "ingest": ingest}
+
+    @app.get("/ready")
+    async def ready(request: Request):
+        """Readiness para el balanceador: 503 si MongoDB (dependencia crítica) está caída."""
+        deps = {}
+        try:
+            await request.app.state.store.ping()
+            deps["mongo"] = "ok"
+        except Exception:  # noqa: BLE001
+            deps["mongo"] = "down"
+        c = request.app.state.consumer
+        # Sin broker el servicio sigue sirviendo consultas: se reporta degradado, no bloqueado.
+        deps["rabbitmq"] = "not-used" if c is None else ("ok" if c.connected else "degraded")
+        reasons = ["mongo_down"] if deps["mongo"] == "down" else []
+        payload = {
+            "status": "not_ready" if reasons else "ready",
+            "service": SERVICE,
+            "deps": deps,
+            "reasons": reasons,
+        }
+        return JSONResponse(status_code=503 if reasons else 200, content=payload)
+
+    @app.get("/metrics")
+    async def metrics(request: Request):
+        """Contadores en formato Prometheus (escenario de interoperabilidad del P4)."""
+        c = request.app.state.consumer
+        stats = c.stats() if c is not None and hasattr(c, "stats") else {}
+        connected = 1.0 if (c is not None and c.connected) else 0.0
+        limits = stats.get("limits", {})
+        lines = [
+            "# HELP jokerarena_telemetry_events_processed_total Eventos aplicados a las proyecciones.",
+            "# TYPE jokerarena_telemetry_events_processed_total counter",
+            f"jokerarena_telemetry_events_processed_total {stats.get('processed', 0)}",
+            "# HELP jokerarena_telemetry_events_rejected_total Eventos descartados por contrato (van al DLX).",
+            "# TYPE jokerarena_telemetry_events_rejected_total counter",
+            f"jokerarena_telemetry_events_rejected_total {stats.get('rejected', 0)}",
+            "# HELP jokerarena_telemetry_events_retried_total Eventos reencolados por fallo transitorio.",
+            "# TYPE jokerarena_telemetry_events_retried_total counter",
+            f"jokerarena_telemetry_events_retried_total {stats.get('retried', 0)}",
+            "# HELP jokerarena_telemetry_consumer_connected Consumidor AMQP conectado (1) o no (0).",
+            "# TYPE jokerarena_telemetry_consumer_connected gauge",
+            f"jokerarena_telemetry_consumer_connected {connected}",
+            "# HELP jokerarena_telemetry_queue_max_length Cota de mensajes de la cola consumida.",
+            "# TYPE jokerarena_telemetry_queue_max_length gauge",
+            f"jokerarena_telemetry_queue_max_length {limits.get('x-max-length', 0)}",
+            "# HELP jokerarena_telemetry_queue_max_bytes Cota de bytes de la cola consumida.",
+            "# TYPE jokerarena_telemetry_queue_max_bytes gauge",
+            f"jokerarena_telemetry_queue_max_bytes {limits.get('x-max-length-bytes', 0)}",
+        ]
+        return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
 
     return app
 

@@ -15,5 +15,5 @@ COPY --from=build /out/game-engine /app/game-engine
 USER app
 EXPOSE 8081
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=5 \
-  CMD wget -qO- http://127.0.0.1:8081/health >/dev/null || exit 1
+  CMD wget -qO- http://127.0.0.1:8081/ready >/dev/null || exit 1
 ENTRYPOINT ["/app/game-engine"]

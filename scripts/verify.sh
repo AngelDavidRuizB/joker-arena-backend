@@ -42,10 +42,10 @@ for cont in $($COMPOSE ps --format '{{.Name}}'); do
   case "$st" in *healthy*) [[ "$st" == *unhealthy* ]] && bad "$cont: $st" || ok "$cont: $st";; *) bad "$cont: $st";; esac
 done
 n=$($COMPOSE ps --format '{{.Name}}' | wc -l)
-# 15 = 8 servicios de lógica + gateway + reverse proxy + 4 datos + broker.
+# 16 = 8 servicios de lógica + balanceador + gateway + reverse proxy + 4 datos + broker.
 # El cliente web (Next.js SSR) vive en el repositorio joker-arena-frontend.
-[ "$n" -ge 15 ] && ok "$n contenedores (8 lógica + gateway + reverse proxy + 4 datos + broker)" \
-  || bad "se esperaban al menos 15 contenedores, hay $n"
+[ "$n" -ge 16 ] && ok "$n contenedores (8 lógica + balanceador + gateway + reverse proxy + 4 datos + broker)" \
+  || bad "se esperaban al menos 16 contenedores, hay $n"
 
 echo "4. Borde: Secure Channel (escenario 1) y Reverse Proxy (escenario 2)"
 c -o /dev/null "$BASE/health" && ok "https://localhost responde y el certificado es válido para la CA local" \
@@ -94,12 +94,12 @@ code=$(c -o /dev/null -m 3 -w '%{http_code}' --http1.1 -H 'Connection: Upgrade' 
 [ "$code" = "101" ] && ok "WSS /ws/$room → 101 (WebSocket sobre TLS)" || bad "WSS /ws/$room → $code (esperado 101)"
 
 echo "6. Segmentación de redes (escenario 3)"
-if docker exec jokerarena-bot-ai-ms getent hosts jokerarena-postgres >/dev/null 2>&1; then
+if $COMPOSE exec -T jokerarena-bot-ai-ms getent hosts jokerarena-postgres >/dev/null 2>&1; then
   bad "bot-ai-ms resuelve jokerarena-postgres (no debería estar en pg-net)"
 else
   ok "bot-ai-ms no puede resolver jokerarena-postgres"
 fi
-docker exec jokerarena-rooms-lobby-ms getent hosts jokerarena-postgres >/dev/null 2>&1 \
+$COMPOSE exec -T jokerarena-rooms-lobby-ms getent hosts jokerarena-postgres >/dev/null 2>&1 \
   && ok "rooms-lobby-ms sí llega a jokerarena-postgres" || bad "rooms-lobby-ms no resuelve jokerarena-postgres"
 for net in app-net broker-net pg-net redis-net mongo-net neo4j-net; do
   [ "$(docker network inspect -f '{{.Internal}}' "$net" 2>/dev/null)" = "true" ] \

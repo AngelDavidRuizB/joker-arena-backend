@@ -1,14 +1,18 @@
 import pino from "pino";
 import { buildApp, type DepStatus } from "./app";
 import { createAdminGuard, JwksClient } from "./auth";
-import { AmqpPublisher, RedisRulesetCache } from "./infra";
+import { AmqpPublisher, parseSentinels, RedisRulesetCache } from "./infra";
 import { LiveopsService } from "./service";
 import { PostgresRulesetRepository } from "./store";
 
 async function main(): Promise<void> {
   const logger = pino({ name: "liveops-rules-ms", level: process.env.LOG_LEVEL ?? "info" });
   const repo = new PostgresRulesetRepository(process.env.POSTGRES_URL ?? "");
-  const cache = new RedisRulesetCache(process.env.REDIS_URL ?? "redis://jokerarena-redis:6379/0");
+  const cache = new RedisRulesetCache(
+    process.env.REDIS_URL ?? "redis://jokerarena-redis:6379/0",
+    parseSentinels(process.env.REDIS_SENTINELS),
+    process.env.REDIS_MASTER_NAME ?? "jokerarena-master",
+  );
   const publisher = new AmqpPublisher(process.env.RABBITMQ_URL ?? "", process.env.RABBITMQ_EXCHANGE ?? "jokerarena.events", logger);
   if (process.env.RABBITMQ_URL) publisher.start();
   const service = new LiveopsService(repo, cache, publisher, logger);

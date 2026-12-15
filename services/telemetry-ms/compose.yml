@@ -2,11 +2,15 @@
 services:
   jokerarena-telemetry-ms:
     build: .
-    container_name: jokerarena-telemetry-ms
     restart: unless-stopped
     environment:
       MONGO_URL: mongodb://${MONGO_ROOT_USER:-admin}:${MONGO_ROOT_PASSWORD}@jokerarena-mongo:27017/?authSource=admin
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-jokerarena}:${RABBITMQ_PASSWORD}@jokerarena-rabbitmq:5672/
+      # Cola acotada (P4): cota de mensajes/bytes, desborde y DLX para lo que no cumple contrato.
+      QUEUE_MAX_LENGTH: ${QUEUE_MAX_LENGTH:-50000}
+      QUEUE_MAX_BYTES: ${QUEUE_MAX_BYTES:-67108864}
+      QUEUE_TYPE: ${QUEUE_TYPE:-classic}
+      EVENTS_DLX: ${EVENTS_DLX:-jokerarena.events.dlx}
     depends_on:
       jokerarena-mongo:
         condition: service_healthy

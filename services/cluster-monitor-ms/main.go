@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -42,7 +43,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// NewRouter exposes /health, the snapshot and the WebSocket stream.
+// NewRouter exposes /health, /ready, /metrics, the snapshot and the WebSocket stream.
 func NewRouter(c *monitor.Collector) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
@@ -51,6 +52,34 @@ func NewRouter(c *monitor.Collector) http.Handler {
 			status = "starting"
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"status": status, "service": "cluster-monitor-ms", "deps": map[string]string{}, "ws_clients": c.Subscribers()})
+	})
+	// Readiness: sin snapshot todavía no puede servir el radar.
+	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, _ *http.Request) {
+		if c.Last() == nil {
+			w.Header().Set("Retry-After", "5")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"status": "not_ready", "service": "cluster-monitor-ms", "reasons": []string{"no_snapshot_yet"},
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status": "ready", "service": "cluster-monitor-ms", "reasons": []string{},
+			"limits": map[string]int{"max_subscribers": c.MaxSubscribers(), "subscribers": c.Subscribers()},
+		})
+	})
+	// Interoperabilidad (Prototipo 4): estado del radar en formato Prometheus.
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
+		ready, subs, capacity := 0, c.Subscribers(), c.MaxSubscribers()
+		if c.Last() != nil {
+			ready = 1
+		}
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		fmt.Fprintf(w, "# HELP jokerarena_monitor_ready Hay un snapshot disponible (1) o no (0).\n")
+		fmt.Fprintf(w, "# TYPE jokerarena_monitor_ready gauge\njokerarena_monitor_ready %d\n", ready)
+		fmt.Fprintf(w, "# HELP jokerarena_monitor_ws_clients Clientes WebSocket del radar conectados.\n")
+		fmt.Fprintf(w, "# TYPE jokerarena_monitor_ws_clients gauge\njokerarena_monitor_ws_clients %d\n", subs)
+		fmt.Fprintf(w, "# HELP jokerarena_monitor_max_subscribers Cota de clientes del radar (0 = sin cota).\n")
+		fmt.Fprintf(w, "# TYPE jokerarena_monitor_max_subscribers gauge\njokerarena_monitor_max_subscribers %d\n", capacity)
 	})
 	mux.HandleFunc("GET /admin/cluster/snapshot", func(w http.ResponseWriter, _ *http.Request) {
 		last := c.Last()
@@ -68,6 +97,13 @@ func NewRouter(c *monitor.Collector) http.Handler {
 		}
 		defer conn.Close()
 		ch, unsubscribe := c.Subscribe()
+		if ch == nil {
+			// Radar lleno: se rechaza el cliente en vez de crecer sin límite.
+			_ = conn.WriteControl(websocket.CloseMessage,
+				websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "radar at capacity"),
+				time.Now().Add(writeWait))
+			return
+		}
 		defer unsubscribe()
 		// Lector: detecta el cierre del cliente.
 		closed := make(chan struct{})
@@ -116,6 +152,7 @@ func main() {
 		os.Exit(0)
 	}
 	interval, _ := strconv.Atoi(env("POLL_INTERVAL_SECONDS", "5"))
+	maxSubscribers, _ := strconv.Atoi(env("MAX_SUBSCRIBERS", "20"))
 	cfg := monitor.Config{
 		Project:     env("COMPOSE_PROJECT", "jokerarena"),
 		Interval:    time.Duration(max(interval, 2)) * time.Second,
@@ -124,6 +161,8 @@ func main() {
 		RabbitPass:  os.Getenv("RABBITMQ_MONITOR_PASSWORD"),
 		PostgresDSN: os.Getenv("POSTGRES_MONITOR_URL"),
 		RedisAddr:   env("REDIS_ADDR", "jokerarena-redis:6379"),
+		// Cota de clientes del radar: el fan-out deja de crecer al llegar al límite.
+		MaxSubscribers: maxSubscribers,
 	}
 	collector := monitor.NewCollector(cfg, monitor.Probes{
 		Docker: monitor.NewSocketDocker(env("DOCKER_SOCKET", "/var/run/docker.sock")),

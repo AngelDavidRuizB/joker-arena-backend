@@ -16,8 +16,19 @@ export interface HealthChecks {
 export interface AppDeps {
   service: LeaderboardService;
   health: HealthChecks;
+  /** Contadores del consumidor AMQP (opcional: los tests no lo pasan). */
+  ingest?: () => IngestStats;
   /** Si no se pasa, la app no registra logs (útil en tests). */
   logger?: FastifyBaseLogger;
+}
+
+/** Estado del consumidor expuesto en /health y /metrics. */
+export interface IngestStats {
+  queues: string[];
+  processed: number;
+  rejected: number;
+  retried: number;
+  limits: Record<string, unknown>;
 }
 
 function errorBody(error: string, message: string) {
@@ -60,7 +71,52 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     ]);
     const all = { neo4j, redis, rabbitmq };
     const status = Object.values(all).every((s) => s === "ok") ? "ok" : "degraded";
-    return { status, service: SERVICE_NAME, deps: all };
+    const ingest = deps.ingest?.();
+    return { status, service: SERVICE_NAME, deps: all, ...(ingest ? { ingest } : {}) };
+  });
+
+  // Readiness (balanceador y descubrimiento): 503 cuando la fuente de verdad no responde.
+  // Redis es una caché y RabbitMQ solo alimenta las proyecciones: su caída degrada el
+  // servicio pero no impide atender consultas.
+  app.get("/ready", { logLevel: "warn" }, async (_req, reply) => {
+    const [neo4j, redis, rabbitmq] = await Promise.all([
+      deps.health.neo4j().catch((): DepStatus => "down"),
+      deps.health.redis().catch((): DepStatus => "down"),
+      deps.health.rabbitmq().catch((): DepStatus => "down"),
+    ]);
+    const reasons = neo4j === "down" ? ["neo4j_down"] : [];
+    const depsStatus = { neo4j, redis: redis === "ok" ? "ok" : "degraded", rabbitmq: rabbitmq === "ok" ? "ok" : "degraded" };
+    if (reasons.length > 0) reply.header("Retry-After", "5");
+    return reply.code(reasons.length > 0 ? 503 : 200).send({
+      status: reasons.length > 0 ? "not_ready" : "ready",
+      service: SERVICE_NAME,
+      deps: depsStatus,
+      reasons,
+    });
+  });
+
+  // Interoperabilidad (Prototipo 4): contadores en formato de texto Prometheus.
+  app.get("/metrics", { logLevel: "warn" }, async (_req, reply) => {
+    const ingest = deps.ingest?.();
+    const limits = ingest?.limits ?? {};
+    const lines = [
+      "# HELP jokerarena_leaderboard_events_processed_total Eventos aplicados al grafo del ranking.",
+      "# TYPE jokerarena_leaderboard_events_processed_total counter",
+      `jokerarena_leaderboard_events_processed_total ${ingest?.processed ?? 0}`,
+      "# HELP jokerarena_leaderboard_events_rejected_total Eventos descartados por contrato (van al DLX).",
+      "# TYPE jokerarena_leaderboard_events_rejected_total counter",
+      `jokerarena_leaderboard_events_rejected_total ${ingest?.rejected ?? 0}`,
+      "# HELP jokerarena_leaderboard_events_retried_total Eventos reencolados por fallo transitorio.",
+      "# TYPE jokerarena_leaderboard_events_retried_total counter",
+      `jokerarena_leaderboard_events_retried_total ${ingest?.retried ?? 0}`,
+      "# HELP jokerarena_leaderboard_queue_max_length Cota de mensajes de las colas consumidas.",
+      "# TYPE jokerarena_leaderboard_queue_max_length gauge",
+      `jokerarena_leaderboard_queue_max_length ${Number(limits["x-max-length"] ?? 0)}`,
+      "# HELP jokerarena_leaderboard_queue_max_bytes Cota de bytes de las colas consumidas.",
+      "# TYPE jokerarena_leaderboard_queue_max_bytes gauge",
+      `jokerarena_leaderboard_queue_max_bytes ${Number(limits["x-max-length-bytes"] ?? 0)}`,
+    ];
+    return reply.header("Content-Type", "text/plain; version=0.0.4; charset=utf-8").send(`${lines.join("\n")}\n`);
   });
 
   app.get<{ Querystring: { limit?: string } }>("/leaderboard/top", async (req, reply) => {

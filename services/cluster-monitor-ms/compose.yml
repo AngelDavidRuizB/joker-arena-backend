@@ -4,7 +4,6 @@
 services:
   jokerarena-cluster-monitor-ms:
     build: .
-    container_name: jokerarena-cluster-monitor-ms
     restart: unless-stopped
     # Grupo dueño de /var/run/docker.sock en el host (Linux: stat -c %g /var/run/docker.sock).
     # En Docker Desktop (Windows/Mac) el socket es del grupo root: 0.
@@ -14,6 +13,8 @@ services:
       PORT: 8088
       COMPOSE_PROJECT: jokerarena
       POLL_INTERVAL_SECONDS: 5
+      # Cota de clientes WebSocket del radar (P4).
+      MAX_SUBSCRIBERS: ${MAX_SUBSCRIBERS:-20}
       RABBITMQ_MGMT_URL: http://jokerarena-rabbitmq:15672
       RABBITMQ_MONITOR_USER: ${RABBITMQ_USER:-jokerarena}
       RABBITMQ_MONITOR_PASSWORD: ${RABBITMQ_PASSWORD}
