@@ -92,6 +92,36 @@ La línea de tiempo por segundo de las dos corridas está en `lb-failover-cache-
 `lb-failover-sin-cache-n3.timeline.csv`, y la gráfica del modo sin caché en
 `graficas/lb_failover_sin_cache.png`.
 
+### Rodilla de la curva de carga
+
+Sesión `perf/http/resultados/20261214-1904-rodilla` (19:04–19:22, 28 corridas): barrido de usuarios
+sobre el mismo ranking, con 1 y 3 réplicas detrás del balanceador, mediana de 2 corridas de 30 s.
+La **rodilla** es el nivel desde el cual más usuarios ya no dan más capacidad (sube menos de un
+10 %) y solo aumentan la latencia.
+
+| Ranking | 10 usuarios | 50 usuarios | 100 usuarios | Rodilla |
+|---|---:|---:|---:|---|
+| **Con caché · 1 réplica** | 1.755 /s · p95 9 ms | **2.074 /s** · p95 34 ms | 2.073 /s · p95 66 ms | **50 usuarios** |
+| **Con caché · 3 réplicas** | 1.254 /s · p95 17 ms | 2.361 /s · p95 39 ms | **2.758 /s** · p95 68 ms | **100 usuarios** |
+| **Sin caché · 1 réplica** | **309 /s** · p95 51 ms | 296 /s (50) · p95 306 ms | 262 /s · p95 635 ms | **10–25 usuarios** |
+
+Todas estas corridas tuvieron 0 % de errores. Sin caché se probó además con 25 usuarios (323 /s,
+p95 126 ms).
+
+![Rodilla del ranking con caché](../../../perf/http/resultados/20261214-1904-rodilla/graficas/rodilla_cache_rps.png)
+
+La latencia p95 está en `graficas/rodilla_cache_p95.png` y la curva sin caché en
+`graficas/rodilla_sin_cache_rps.png`. Las tablas completas, en `tablas_rodilla.md`.
+
+**Por encima de 100 usuarios: el límite de conexiones del gateway.** Con 200 y 400 usuarios el gateway
+rechaza con `503` el 85–88 % de las peticiones con 1 réplica y el 42–66 % con 3. No es una falla:
+`gateway/nginx.conf` (P4) limita a **100 conexiones simultáneas por IP** (`limit_conn conn_per_ip 100`),
+y k6 envía todos los usuarios virtuales desde una sola IP (el equipo de pruebas), así que por encima
+de 100 las conexiones de más se rechazan de inmediato. Con jugadores reales, cada uno con su IP, ese
+límite no se alcanzaría. Es la táctica **limitar la demanda** en acción: el sistema rechaza el exceso
+en el borde en lugar de degradarse para todos. Con 3 réplicas se rechaza menos porque cada petición
+termina antes y hay menos conexiones abiertas a la vez.
+
 ## 4.2.6 Análisis
 
 **1. El balanceador reparte de forma equilibrada.** Con 2 réplicas el reparto es 51/49 % y con 3
@@ -126,6 +156,14 @@ reparto (`max_fails=2 fail_timeout=10s`). La capacidad durante el resto de la pr
 réplicas. Las oscilaciones de la gráfica por segundo aparecen antes y después de la caída y se deben
 a que k6 y los contenedores comparten el equipo.
 
+**7. La rodilla y cómo la mueve el balanceador.** Con 1 réplica la rodilla del ranking con caché está
+en **50 usuarios**: de 50 a 100 la capacidad no cambia (2.074 frente a 2.073 peticiones/s) y el p95 se
+duplica (34 → 66 ms). Con **3 réplicas la rodilla se corre a 100 usuarios** y el techo sube un 33 %
+(2.758 peticiones/s). Sin caché la rodilla está entre **10 y 25 usuarios** (~310–320 peticiones/s) y
+desde ahí solo crece la latencia (p95 de 51 a 635 ms con 100 usuarios): igual que en el P3, el límite
+es Neo4j. En resumen: el balanceador con réplicas **desplaza la rodilla** hacia más usuarios, y la caché
+**sube el techo** de capacidad unas 7 veces.
+
 **6. Costo del salto extra.** Con 1 réplica, el ranking con caché da 1.486 peticiones/s, frente a
 2.244 en el P3 sobre HTTPS con el mismo número de usuarios (`docs/p3/rendimiento/http.md`, sección
 7.4). La diferencia viene del salto adicional (gateway → balanceador) y de los 6 contenedores nuevos
@@ -142,6 +180,10 @@ python perf/http/resumir_lb.py perf/http/resultados/<fecha>-lb
 # Una corrida a mano (el número de réplicas se fija antes con --scale)
 docker compose -f docker-compose.p4.yml up -d --no-deps --wait --scale jokerarena-leaderboard-stats-ms=3 jokerarena-leaderboard-stats-ms
 k6 run --summary-export lb.json -e BASE_URL=https://localhost -e VUS=100 -e DURATION=30s -e MODO=cache perf/http/ranking.js
+
+# Rodilla: barrido de usuarios con 1 y 3 réplicas (con caché) y sin caché
+powershell -ExecutionPolicy Bypass -File perf/http/run_rodilla.ps1 -ComposeDir C:\ruta\del\stack
+python perf/http/resumir_lb.py perf/http/resultados/<fecha>-rodilla
 ```
 
 El comando exacto de cada corrida y su hora están en `manifiesto.csv` de la sesión.
@@ -158,6 +200,10 @@ El comando exacto de cada corrida y su hora están en `manifiesto.csv` de la ses
   lo descubre por DNS), pero las pruebas se hicieron con una.
 - **Detección pasiva.** El balanceador saca una réplica cuando falla una petición (`max_fails`), no
   consulta `/ready` de forma activa (nginx OSS no tiene *health checks* activos).
+- **Límite por IP en las pruebas.** k6 envía todo desde una sola IP, así que por encima de 100
+  usuarios simultáneos se mide el límite de conexiones del gateway (`limit_conn conn_per_ip 100`) y
+  no la capacidad del servicio. Para medir más allá habría que generar carga desde varias IP o subir
+  ese límite solo durante la prueba.
 - **Cola acotada sin prueba de desborde.** La medición del escenario 2 cubre la caché; las colas
   acotadas se verificaron por configuración (`verify_p4.sh`: todas declaran `x-max-length` y DLX),
   no con una prueba de carga que las llene.

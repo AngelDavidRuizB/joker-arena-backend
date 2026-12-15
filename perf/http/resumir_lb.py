@@ -159,10 +159,120 @@ def grafica_failover(filas, kill_seg, titulo, archivo):
     plt.close(fig)
 
 
+RODILLA = re.compile(r"^rodilla-(?P<modo>cache|sin-cache)-n(?P<n>\d+)-v(?P<v>\d+)-r(?P<rep>\d+)\.json$")
+
+
+def grafica_curva(med, series, metrica, titulo, eje_y, archivo, rodillas):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10})
+    fig, ax = plt.subplots(figsize=(7.2, 4.2), dpi=160)
+    fig.patch.set_facecolor(FONDO)
+    ax.set_facecolor(FONDO)
+    todos = set()
+    for i, (modo, n, etq) in enumerate(series):
+        pts = sorted((v, r[metrica]) for (mo, nn, v), r in med.items() if mo == modo and nn == n)
+        if not pts:
+            continue
+        xs, ys = zip(*pts)
+        todos |= set(xs)
+        ax.plot(xs, ys, color=SERIE[i], linewidth=2, marker="o", markersize=6, markeredgecolor=FONDO,
+                markeredgewidth=2, label=etq, zorder=3)
+        ax.annotate(num(ys[-1], 0 if metrica == "rps_ok" else 1), (xs[-1], ys[-1]), textcoords="offset points",
+                    xytext=(6, 0), va="center", fontsize=8.5, color=TXT2)
+        k = rodillas.get((modo, n))
+        if k:
+            yk = dict(pts)[k]
+            ax.annotate("rodilla", (k, yk), textcoords="offset points", xytext=(0, -18), ha="center",
+                        fontsize=8.5, color=TXT1, arrowprops={"arrowstyle": "-", "color": TXT2, "lw": 0.8},
+                        bbox={"boxstyle": "round,pad=0.2", "fc": FONDO, "ec": "none"})
+    if not todos:
+        plt.close(fig)
+        return
+    if max(todos) > 100:
+        # Por encima de 100 conexiones simultáneas por IP el gateway rechaza a propósito (limit_conn)
+        ax.axvspan(100, max(todos) * 1.12, color=GRID, alpha=0.45, zorder=1, lw=0)
+        ax.text(100 + (max(todos) - 100) * 0.04, 0.03, "límite del gateway:\n100 conexiones por IP", transform=ax.get_xaxis_transform(),
+                fontsize=7.5, color=TXT2, va="bottom")
+    ax.set_title(titulo, loc="left", fontsize=12, color=TXT1, fontweight="bold", pad=26)
+    ax.legend(frameon=False, loc="lower left", bbox_to_anchor=(0, 1.0), ncol=3, fontsize=8.5, labelcolor=TXT1)
+    ax.set_xlabel("Usuarios virtuales simultáneos (VU)", color=TXT2)
+    ax.set_ylabel(eje_y, color=TXT2)
+    ax.set_xticks(sorted(todos))
+    ax.set_ylim(bottom=0)
+    ax.set_xlim(right=max(todos) * 1.12)
+    ax.grid(axis="y", color=GRID, linewidth=0.8)
+    ax.tick_params(colors=TXT2, length=0)
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+    ax.spines["bottom"].set_visible(True)
+    ax.spines["bottom"].set_color(GRID)
+    fig.text(0.01, 0.01, "Ranking detrás del balanceador, entrada por https://localhost. Mediana de 2 corridas de 30 s.",
+             fontsize=7.5, color=TXT2)
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    fig.savefig(archivo, facecolor=FONDO)
+    plt.close(fig)
+
+
+def rodilla(carpeta: Path):
+    filas = []
+    for f in sorted(carpeta.glob("rodilla-*.json")):
+        m = RODILLA.match(f.name)
+        if m:
+            fila = {"archivo": f.name, "modo": m["modo"], "replicas": int(m["n"]), "vus": int(m["v"]), "rep": int(m["rep"])}
+            fila.update(metricas(f))
+            filas.append(fila)
+    if not filas:
+        return False
+    with open(carpeta / "resumen_rodilla.csv", "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(filas[0].keys()))
+        w.writeheader()
+        w.writerows(filas)
+    g = defaultdict(list)
+    for f in filas:
+        g[(f["modo"], f["replicas"], f["vus"])].append(f)
+    med = {k: {c: statistics.median(x[c] for x in fs) for c in ("rps_ok", "p50_ms", "p95_ms", "p99_ms", "errores_pct")}
+           for k, fs in g.items()}
+    # Rodilla: primer nivel en que duplicar (o más) los usuarios sube la capacidad menos de un 10 %.
+    rodillas, md = {}, ["# Rodilla de la curva de carga (mediana de las repeticiones)\n"]
+    for modo, n in sorted({(k[0], k[1]) for k in med}):
+        niveles = sorted(v for (mo, nn, v) in med if mo == modo and nn == n)
+        md += [f"\n## {ETQ[modo]} · {n} réplica(s)\n",
+               "| Usuarios | Peticiones exitosas/s | Cambio frente al nivel anterior | p50 (ms) | p95 (ms) | p99 (ms) | Errores |",
+               "|---:|---:|---:|---:|---:|---:|---:|"]
+        prev = None
+        for v in niveles:
+            r = med[(modo, n, v)]
+            cambio = "—" if prev is None else f"{'+' if r['rps_ok'] >= prev else ''}{num(100 * (r['rps_ok'] - prev) / prev, 1)} %"
+            if prev is not None and (modo, n) not in rodillas and r["rps_ok"] < prev * 1.10:
+                rodillas[(modo, n)] = anterior
+            md.append(f"| {v} | {num(r['rps_ok'])} | {cambio} | {num(r['p50_ms'], 2)} | {num(r['p95_ms'], 2)} | "
+                      f"{num(r['p99_ms'], 2)} | {num(r['errores_pct'], 2)} % |")
+            prev, anterior = r["rps_ok"], v
+        k = rodillas.get((modo, n))
+        md.append(f"\n**Rodilla:** {'en ' + str(k) + ' usuarios (desde ahí la capacidad crece menos de un 10 %)' if k else 'no aparece en el rango probado'}.")
+    (carpeta / "tablas_rodilla.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    gdir = carpeta / "graficas"
+    gdir.mkdir(exist_ok=True)
+    serie_c = [("cache", 1, "Con caché · 1 réplica"), ("cache", 3, "Con caché · 3 réplicas")]
+    grafica_curva(med, serie_c, "rps_ok", "Rodilla · ranking con caché · peticiones exitosas/s", "Peticiones exitosas por segundo",
+                  gdir / "rodilla_cache_rps.png", rodillas)
+    grafica_curva(med, serie_c, "p95_ms", "Rodilla · ranking con caché · latencia p95", "Latencia p95 (ms)",
+                  gdir / "rodilla_cache_p95.png", {})
+    serie_s = [("sin-cache", 1, "Sin caché · 1 réplica")]
+    grafica_curva(med, serie_s, "rps_ok", "Rodilla · ranking sin caché · peticiones exitosas/s", "Peticiones exitosas por segundo",
+                  gdir / "rodilla_sin_cache_rps.png", rodillas)
+    print(f"{len(filas)} corridas de rodilla -> {carpeta / 'tablas_rodilla.md'}")
+    return True
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit("Uso: python perf/http/resumir_lb.py perf/http/resultados/<fecha>-lb")
     carpeta = Path(sys.argv[1])
+    if rodilla(carpeta) and not list(carpeta.glob("lb-*.json")):
+        return
     man = leer_manifiesto(carpeta)
     filas = []
     for f in sorted(carpeta.glob("lb-ranking-*.json")):
