@@ -2,9 +2,11 @@
 
 Videojuego web distribuido de póker con *Jokers* en tiempo real, inspirado en la mecánica de puntuación de *Balatro*. Arquitectura de Software 2026-II (Universidad Nacional de Colombia).
 
-**Prototipo 3 (vigente):** 8 servicios de lógica en 5 lenguajes, API Gateway (nginx), **reverse proxy con TLS como única entrada**, 7 redes segmentadas, RabbitMQ y persistencia políglota (PostgreSQL + MongoDB + Redis + Neo4j). El **cliente web con SSR** (Next.js) vive en su propio repositorio: [joker-arena-frontend](https://github.com/AngelDavidRuizB/joker-arena-frontend).
+**Prototipo 4 (vigente):** el sistema del P3 rediseñado para confiabilidad y rendimiento: **balanceador** entre el gateway y los servicios (réplicas con `--scale`), **réplica de Redis con Sentinel** (warm spare), **clúster de RabbitMQ de 3 nodos**, colas acotadas con DLX, *circuit breaker* y *bulkhead* en el motor, `/ready` y `/metrics` en todos los servicios y **Prometheus**. Son 21 contenedores con `docker-compose.p4.yml`, y la seguridad del P3 se conserva y está re-verificada.
 
-> Documento de entrega: [`docs/p3/p3_2b.md`](docs/p3/p3_2b.md) · Escenarios y evidencias: [`docs/p3/secciones/`](docs/p3/secciones) · Contratos: [`contracts/`](contracts/)
+**Base del P3:** 8 servicios de lógica en 5 lenguajes, API Gateway (nginx), **reverse proxy con TLS como única entrada**, 7 redes segmentadas, RabbitMQ y persistencia políglota (PostgreSQL + MongoDB + Redis + Neo4j). El **cliente web con SSR** (Next.js) vive en su propio repositorio: [joker-arena-frontend](https://github.com/AngelDavidRuizB/joker-arena-frontend).
+
+> P4: secciones y evidencias en [`docs/p4/`](docs/p4) · P3: [`docs/p3/p3_2b.md`](docs/p3/p3_2b.md) y [`docs/p3/secciones/`](docs/p3/secciones) · Contratos: [`contracts/`](contracts/)
 
 ---
 
@@ -19,15 +21,19 @@ cp .env.example .env
 # 2) Certificados TLS del borde (se generan en edge/certs/, no están en git)
 bash scripts/gen_certs.sh
 
-# 3) Backend: 15 contenedores (8 servicios + gateway + reverse proxy + 4 datos + broker)
-docker compose -f docker-compose.p2.yml up -d --build --wait
+# 3) Backend P4: 21 contenedores. La PRIMERA vez con volúmenes limpios: las colas cambian
+#    de argumentos (cota, DLX, tipo) y el nodo 1 de RabbitMQ necesita la cookie del clúster.
+docker compose -f docker-compose.p4.yml down -v
+docker compose -f docker-compose.p4.yml up -d --build --wait
 
 # 4) Cliente web (otro repositorio, se une a la red edge-net; no publica puertos)
 cd ../joker-arena-frontend && docker compose up -d --build --wait
 
 # 5) Comprobar
-cd ../joker-arena-backend && bash scripts/verify.sh
+cd ../joker-arena-backend && bash scripts/verify_p4.sh && bash scripts/verify_p4_seguridad.sh
 ```
+
+> ¿Solo el P3? `docker compose -f docker-compose.p2.yml up -d --build --wait` (16 contenedores, sin réplica de Redis, clúster ni Prometheus) y `bash scripts/verify.sh`.
 
 | Qué | URL |
 |---|---|
@@ -59,12 +65,18 @@ bash scripts/gen_certs.sh --force    # regenerar
 
 `edge/certs/` queda fuera del repositorio: **cada máquina debe generarlos** antes del primer `up`. Sin ellos, `jokerarena-reverse-proxy` no arranca (`nginx: [emerg] cannot load certificate .../server.crt`).
 
-### 3. Backend (microservicios + gateway + reverse proxy)
+### 3. Backend (microservicios + balanceador + gateway + reverse proxy)
 
 ```bash
-docker compose -f docker-compose.p2.yml up -d --build --wait
-docker compose -f docker-compose.p2.yml ps      # 15 contenedores "healthy"
+docker compose -f docker-compose.p4.yml down -v               # solo la primera vez (ver arriba)
+docker compose -f docker-compose.p4.yml up -d --build --wait
+docker compose -f docker-compose.p4.yml ps                    # 21 contenedores "healthy"
+
+# Réplicas detrás del balanceador (servicios sin estado); el balanceador las ve en <= 5 s
+docker compose -f docker-compose.p4.yml up -d --scale jokerarena-leaderboard-stats-ms=3 jokerarena-leaderboard-stats-ms
 ```
+
+`docker-compose.p4.yml` incluye `docker-compose.p2.yml` (el P3) y le suma la réplica de Redis, Sentinel, los nodos 2 y 3 de RabbitMQ y Prometheus. El balanceador (`lb/`) ya está incluido desde el P3 actualizado.
 
 - Solo el **reverse proxy** publica puertos (80 y 443). El gateway (`8080`), los servicios, el broker y las bases de datos no se exponen al host.
 - Si algún contenedor no llega a `healthy`, `--wait` termina con error y el propio comando indica cuál: revisa `docker logs <contenedor>`.
@@ -87,6 +99,10 @@ El `compose.yml` del frontend se une a la red externa **`edge-net`** (la crea el
 ### 6. Verificación
 
 ```bash
+bash scripts/verify_p4.sh             # P4: balanceador, reparto y failover, /ready, colas, clúster, Redis, Prometheus
+bash scripts/verify_p4.sh --up        # lo levanta primero (build + wait)
+bash scripts/verify_p4_seguridad.sh   # los 5 escenarios de seguridad del P3 sobre la topología P4
+bash scripts/failover_redis.sh        # failover del warm spare (RTO/RPO); --restore para volver
 bash scripts/verify.sh          # P3 completo: TLS, proxy, rutas, WSS, segmentación, bloqueo, zero trust
 bash scripts/verify.sh --up     # lo levanta primero (build + wait)
 bash scripts/verify_p2.sh       # subconjunto: contenedores, rutas del gateway, bloqueo y broker
@@ -113,9 +129,10 @@ GATEWAY_INTERNAL_URL=http://localhost:8080 NEXT_PUBLIC_GATEWAY_WS_URL=ws://local
 | Red | Contiene | `internal: true` |
 |---|---|---|
 | **`edge-net`** | reverse proxy, API Gateway, cliente web SSR | no (borde) |
-| `app-net` | comunicación entre microservicios y el gateway | sí |
-| `broker-net` | RabbitMQ y sus clientes | sí |
-| `pg-net` · `redis-net` · `mongo-net` · `neo4j-net` | cada base de datos, solo con los servicios que la usan | sí |
+| `app-net` | microservicios, gateway, **balanceador** y **Prometheus** (P4) | sí |
+| `broker-net` | RabbitMQ (**3 nodos** en el P4) y sus clientes | sí |
+| `redis-net` | Redis, **su réplica y Sentinel** (P4), con los servicios que lo usan | sí |
+| `pg-net` · `mongo-net` · `neo4j-net` | cada base de datos, solo con los servicios que la usan | sí |
 
 Regla práctica: el navegador solo habla con el reverse proxy; el resto del tráfico ocurre entre redes internas.
 
@@ -133,7 +150,11 @@ Regla práctica: el navegador solo habla con el reverse proxy; el resto del trá
 | `leaderboard-stats-ms` | TypeScript | `services/leaderboard-stats-ms` | ranking global (Neo4j + caché Redis) |
 | `liveops-rules-ms` | TypeScript | `services/liveops-rules-ms` | ruleset versionado (balance de Jokers) y validación |
 | `cluster-monitor-ms` | Go | `services/cluster-monitor-ms` | observabilidad: sondas del clúster, alarmas, radar por WebSocket |
-| **API Gateway** | nginx | `gateway/` | enrutado, validación del JWT (`auth_request`), rate limit de `/api/auth/*` |
+| **API Gateway** | nginx | `gateway/` | enrutado, validación del JWT (`auth_request`), rate limit de `/api/auth/*`; delega en el balanceador |
+| **Load Balancer** (P4) | nginx | `lb/` | reparte entre réplicas (`least_conn`), afinidad de sala en `/ws` (`hash $uri consistent`), failover (`max_fails`, `proxy_next_upstream`) |
+| **Redis réplica + Sentinel** (P4) | Redis 7.4 | `db/redis/sentinel.conf` | warm spare del primario; Sentinel promueve la réplica y los servicios siguen al nuevo primario |
+| **RabbitMQ ×3** (P4) | RabbitMQ 3.13 | `broker/rabbitmq/` | clúster de 3 nodos (`pause_minority`); colas acotadas con DLX |
+| **Prometheus** (P4) | Prometheus 2.55 | `prometheus/` | recolecta `/metrics` de los 8 servicios y del balanceador cada 10 s |
 | **Reverse Proxy** | nginx + TLS | `edge/reverse-proxy/` | única entrada (80 → `301`, 443 TLS/WSS), oculta la topología, límites de tamaño/tiempo |
 | **CLI** | Python | `clients/cli` | cliente de terminal (`jokerarena login …`, salas, ranking, auditoría) |
 
@@ -146,6 +167,21 @@ Regla práctica: el navegador solo habla con el reverse proxy; el resto del trá
 | 3. Network Segmentation | 7 redes, solo `edge-net` no es interna | `docker-compose.p2.yml` · [`escenario3_segmentacion.md`](docs/p3/secciones/escenario3_segmentacion.md) |
 | 4. Account Lockout + Rate Limiting | 5 fallos → bloqueo de 15 min (`423` + `Retry-After`), rate limit por IP, token de admin de 30 min | `services/auth-identity-ms` · [`escenario4_lockout.md`](docs/p3/secciones/escenario4_lockout.md) |
 | 5. Zero Trust | el servicio valida el JWT aunque la llamada venga de la red interna | `services/liveops-rules-ms` · [`escenario5_zero_trust.md`](docs/p3/secciones/escenario5_zero_trust.md) |
+
+## 🛡️ Prototipo 4 (atributos y dónde se verifican)
+
+| Atributo · escenario | Patrón | Dónde | Evidencia |
+|---|---|---|---|
+| Rendimiento 1 | Load Balancer | `lb/nginx.conf` | [`docs/p4/secciones/rendimiento.md`](docs/p4/secciones/rendimiento.md) · `perf/http/run_lb.ps1` |
+| Rendimiento 2 (equipo) | Cache-Aside + Queue-Based Load Leveling | `leaderboard-stats-ms` (Redis) · colas con `x-max-length` y DLX | `rendimiento.md` · `verify_p4.sh` §7 |
+| Confiabilidad 1 | Replication (Warm Spare) | réplica de Redis + Sentinel | `scripts/failover_redis.sh` |
+| Confiabilidad 2 | Service Discovery | DNS de Docker + `resolve` en gateway y balanceador; `/ready` | `verify_p4.sh` §5 y §6 · [`decisiones_b2_b4.md`](docs/p4/secciones/decisiones_b2_b4.md) |
+| Confiabilidad 3 | Cluster | RabbitMQ de 3 nodos (`QUEUE_TYPE=quorum` para colas replicadas) | `verify_p4.sh` §7 y §8 |
+| Confiabilidad 4 (equipo) | Circuit Breaker + Bulkhead + Retry | `game-engine-ms/internal/resilience` | `/metrics` del motor (`circuit_breaker_state`) |
+| Interoperabilidad | Exposición de métricas estándar (Prometheus) | `/metrics` en todos los servicios · `prometheus/prometheus.yml` | [`docs/p4/secciones/interoperabilidad.md`](docs/p4/secciones/interoperabilidad.md) |
+| Seguridad del P3 re-asegurada | los 5 del P3 | — | [`docs/p4/secciones/seguridad.md`](docs/p4/secciones/seguridad.md) · `verify_p4_seguridad.sh` |
+
+Todos los servicios exponen `GET /health` (proceso vivo), `GET /ready` (`503` si falta una dependencia crítica) y `GET /metrics` (formato Prometheus). Ninguno de esos endpoints se publica fuera: solo los consultan el balanceador y Prometheus dentro de `app-net`.
 
 ## ⚙️ Variables de entorno (`.env`)
 
@@ -161,6 +197,11 @@ Regla práctica: el navegador solo habla con el reverse proxy; el resto del trá
 | `ROOM_IDLE_TIMEOUT` | tiempo sin clientes para cerrar una partida abandonada (`15m`) |
 | `GATEWAY_PORT` | puerto del gateway en el host **solo** con `docker-compose.debug.yml` (8080) |
 | `PUBLIC_GATEWAY_WS_URL` | (opcional) URL pública del WebSocket si se despliega fuera de `localhost` |
+| `MAX_ACTIVE_ROOMS`, `MAX_CLIENTS_PER_ROOM`, `MAX_WS_CONNECTIONS`, `WS_SEND_BUFFER`, `EVENT_QUEUE_SIZE` | **P4** · cotas del motor (salas, conexiones y búferes) |
+| `QUEUE_MAX_LENGTH`, `QUEUE_MAX_BYTES`, `QUEUE_TYPE`, `EVENTS_DLX` | **P4** · cota de las colas de RabbitMQ, tipo (`classic` o `quorum`) y exchange de descarte |
+| `MAX_CONCURRENT_DECISIONS` | **P4** · bulkhead del Servicio de Oponente |
+| `REDIS_SENTINELS`, `REDIS_MASTER_NAME` | **P4** · descubrimiento del primario de Redis por Sentinel |
+| `RABBITMQ_ERLANG_COOKIE` | **P4** · cookie compartida por los 3 nodos del clúster (cámbiala fuera de local) |
 
 La configuración del **cliente web** (puerto, `GATEWAY_INTERNAL_URL`, etc.) vive en `../joker-arena-frontend/.env` — ver su README.
 
@@ -181,6 +222,9 @@ Desde la consola de administración (`/admin`, usuario `admin`) se ajusta el rul
 
 ```bash
 # 1) Verificación del despliegue completo (recomendado; requiere certificados y el front levantado)
+bash scripts/verify_p4.sh            # P4: balanceador, failover, /ready, colas, clúster, Redis, Prometheus
+bash scripts/verify_p4_seguridad.sh  # P4: seguridad del P3 re-asegurada (réplicas, balanceador, redes nuevas)
+bash scripts/failover_redis.sh       # P4: failover del warm spare de Redis (RTO/RPO)
 bash scripts/verify.sh            # P3: TLS, proxy, rutas, WSS, segmentación, bloqueo, zero trust
 bash scripts/verify_p2.sh         # contenedores, rutas del gateway, bloqueo y broker
 
@@ -208,16 +252,20 @@ Cobertura destacada: bloqueo de cuenta y política de contraseñas (`services/au
 .
 ├── services/                  # 8 microservicios (cada uno con su Dockerfile y compose.yml)
 ├── gateway/                   # API Gateway (nginx): rutas, JWT, rate limit
+├── lb/                        # Load Balancer del P4 (nginx): least_conn, afinidad de sala, failover
+├── prometheus/                # recolección de /metrics (P4, interoperabilidad)
+├── broker/rabbitmq/           # configuración del clúster de 3 nodos (P4)
 ├── edge/reverse-proxy/        # Reverse Proxy (nginx + TLS): única entrada 80/443
 │   └── (edge/certs)           # CA y certificado generados con scripts/gen_certs.sh (no versionados)
 ├── clients/cli/               # CLI en Python (el cliente web está en joker-arena-frontend)
 ├── contracts/                 # contratos HTTP, eventos, ruleset y protocolo WebSocket
-├── db/                        # init de PostgreSQL (esquemas por servicio), MongoDB y Neo4j
-├── docs/p2/ · docs/p3/        # documentación de los prototipos 2 y 3 (escenarios y evidencias)
-├── perf/ · results/           # pruebas de carga (k6) y resultados del P3
-├── scripts/                   # gen_certs.sh · verify.sh (P3) · verify_p2.sh
+├── db/                        # init de PostgreSQL, MongoDB y Neo4j; db/redis/sentinel.conf (P4)
+├── docs/p2/ · docs/p3/ · docs/p4/  # documentación de los prototipos 2, 3 y 4 (escenarios y evidencias)
+├── perf/ · results/           # pruebas de carga (k6): P3 y, en perf/http/resultados/2026121*, el P4
+├── scripts/                   # gen_certs.sh · verify*.sh (P2, P3, P4) · failover_redis.sh · migrate_queues.sh
 ├── tests/                     # suites de integración/E2E en Python
-├── docker-compose.p2.yml      # orquestación vigente (P3, 15 contenedores)
+├── docker-compose.p4.yml      # orquestación vigente (P4, 21 contenedores; incluye la del P3)
+├── docker-compose.p2.yml      # orquestación del P3 (16 contenedores)
 └── docker-compose.debug.yml   # puertos de depuración en localhost (opcional)
 ```
 
@@ -232,11 +280,13 @@ Cobertura destacada: bloqueo de cuenta y política de contraseñas (`services/au
 | `network edge-net declared as external, but could not be found` (en el frontend) | El backend no está levantado (él crea la red) | Levanta primero el backend o `docker network create edge-net` |
 | `https://localhost` responde pero la web da `502` | El cliente web no está levantado (repo aparte) | `cd ../joker-arena-frontend && docker compose up -d --build --wait` |
 | `Bind for 0.0.0.0:80 failed: port is already allocated` | Otro servicio ocupa 80/443 (IIS, Skype, otro nginx) | Detén ese servicio o usa `docker-compose.debug.yml` para trabajar con el gateway en 8080 |
-| `423 account_locked` al iniciar sesión | Bloqueo por 5 intentos fallidos (`AUTH_LOCKOUT_MINUTES`, 15 min por defecto) | Espera el tiempo indicado o `docker exec jokerarena-redis redis-cli del auth:lock:<usuario> auth:fail:<usuario>` |
+| `423 account_locked` al iniciar sesión | Bloqueo por 5 intentos fallidos (`AUTH_LOCKOUT_MINUTES`, 15 min por defecto) | Espera el tiempo indicado o `docker exec jokerarena-redis redis-cli del auth:lock:<usuario> auth:fail:<usuario>` (tras un failover de Redis el primario puede ser `jokerarena-redis-replica`: revisa con `redis-cli role`) |
+| Un servicio falla al declarar su cola con `PRECONDITION_FAILED - inequivalent arg` | Volúmenes del P3: la cola ya existe con otros argumentos (sin cota, DLX o tipo) | `docker compose -f docker-compose.p4.yml down -v` o `bash scripts/migrate_queues.sh` |
+| `rabbitmqctl cluster_status` muestra 1 nodo | El nodo 1 conserva la cookie de Erlang del P3 en su volumen | `docker compose -f docker-compose.p4.yml down -v` y volver a levantar |
 | Un contenedor queda `unhealthy` y `--wait` falla | El servicio no arrancó o no responde a su healthcheck | `docker compose -f docker-compose.p2.yml ps` y `docker logs <contenedor>` |
 | `docker: invalid reference format` al pegar un comando | En PowerShell `\` **no** continúa líneas (es de bash) | Usa el comando en una línea o el backtick `` ` `` al final de cada línea |
 
-Para empezar de cero: `docker compose -f docker-compose.p2.yml down -v` (borra volúmenes y datos) y repite el arranque rápido.
+Para empezar de cero: `docker compose -f docker-compose.p4.yml down -v` (borra volúmenes y datos) y repite el arranque rápido.
 
 Cliente web (SSR, Next.js): <https://github.com/AngelDavidRuizB/joker-arena-frontend>
 
