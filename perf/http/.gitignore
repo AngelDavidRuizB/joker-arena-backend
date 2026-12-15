@@ -3,3 +3,5 @@ tls/certs/
 # Salidas completas de k6 (pesadas); los resúmenes JSON sí se versionan
 *.ndjson
 *.log
+# Datos crudos de k6 por peticion (pesados); el resumen por segundo (*.timeline.csv) si se versiona
+*.csv.gz

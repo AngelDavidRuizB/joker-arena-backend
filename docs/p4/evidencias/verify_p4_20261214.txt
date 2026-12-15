@@ -1,0 +1,70 @@
+# Salida de bash scripts/verify_p4.sh sobre docker-compose.p4.yml (21 contenedores)
+# 14 de diciembre de 2026, rama feat/p4-reliability @ 7c23bcf, equipo i5-13420H / Docker Desktop
+
+1. Configuración
+  ✔ docker-compose.p4.yml es válido
+  ✔ CA local en edge/certs/jokerarena-ca.crt
+  ✔ el balanceador usa least_conn
+  ✔ afinidad de sala (hash por URI) en /ws
+  ✔ failover configurado en el balanceador
+3. Contenedores
+  ✔ jokerarena-jokerarena-auth-identity-ms-1: running healthy
+  ✔ jokerarena-jokerarena-bot-ai-ms-1: running healthy
+  ✔ jokerarena-jokerarena-cluster-monitor-ms-1: running healthy
+  ✔ jokerarena-jokerarena-game-engine-ms-1: running healthy
+  ✔ jokerarena-jokerarena-gateway-1: running healthy
+  ✔ jokerarena-jokerarena-lb-1: running healthy
+  ✔ jokerarena-jokerarena-leaderboard-stats-ms-1: running healthy
+  ✔ jokerarena-jokerarena-liveops-rules-ms-1: running healthy
+  ✔ jokerarena-jokerarena-rooms-lobby-ms-1: running healthy
+  ✔ jokerarena-jokerarena-telemetry-ms-1: running healthy
+  ✔ jokerarena-mongo: running healthy
+  ✔ jokerarena-neo4j: running healthy
+  ✔ jokerarena-postgres: running healthy
+  ✔ jokerarena-prometheus: running healthy
+  ✔ jokerarena-rabbitmq: running healthy
+  ✔ jokerarena-rabbitmq-2: running healthy
+  ✔ jokerarena-rabbitmq-3: running healthy
+  ✔ jokerarena-redis: running healthy
+  ✔ jokerarena-redis-replica: running healthy
+  ✔ jokerarena-redis-sentinel: running healthy
+  ✔ jokerarena-reverse-proxy: running healthy
+  ✔ 21 contenedores (P3 + balanceador + réplica de Redis + 2 nodos de RabbitMQ + Prometheus)
+4. Load Balancer (escenario de rendimiento 1)
+  ✔ balanceador en ejecución
+  ✔ el gateway responde al balanceador (app-net)
+  ✔ el balanceador expone /ready
+5. Reparto y failover entre réplicas
+  ✔ ranking escalado a 2 réplicas (--scale)
+  ✔ el DNS de Docker publica 2 direcciones del ranking
+  ✔ 20 peticiones al ranking por el balanceador sin errores
+  ✔ réplica caída a propósito (80c3cdc51a11)
+  ✔ failover: 20/20 peticiones correctas con una réplica caída
+  ✔ ranking devuelto a 1 réplica (estado canónico)
+6. Readiness (503 cuando falta una dependencia crítica)
+  ✔ motor listo (/ready 200)
+  ✔ PostgreSQL detenido a propósito
+  ✔ sin PostgreSQL el motor responde /ready 503 (deja de recibir tráfico)
+  ✔ el motor vuelve a estar listo al recuperar PostgreSQL
+7. Colas acotadas (ninguna cola es infinita)
+  ✔ las colas declaran x-max-length
+  ✔ las colas declaran dead-letter exchange
+  • sin colas quorum: ponga QUEUE_TYPE=quorum para aprovechar el clúster
+8. Clúster de RabbitMQ y replicación de Redis
+  ✔ clúster de RabbitMQ con 3 nodos
+  ✔ Redis tiene una réplica configurada
+  ✔ la réplica está sincronizada con el primario
+  ✔ Sentinel conoce el primario (failover disponible)
+9. Seguridad del P3 re-asegurada sobre la topología P4
+  ✔ el puerto 80 redirige a HTTPS (301 https://localhost/api/leaderboard/top)
+  ✔ el gateway no está expuesto en el host
+  ✔ solo el reverse proxy publica puertos
+  ✔ HSTS presente
+  ✔ la cabecera Server no revela la versión
+  ✔ LiveOps rechaza cambios sin token (401)
+10. Interoperabilidad: Prometheus recolecta los /metrics
+  ✔ Prometheus responde y tiene series de 'up'
+  ✔ todas las dianas de /metrics están arriba
+  ✔ Prometheus ve las métricas del motor (formato estándar)
+
+Todo correcto (P4).
