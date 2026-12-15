@@ -3,6 +3,26 @@
 - **Exchange:** `jokerarena.events`, tipo `topic`, durable. Cada productor lo declara al arrancar (idempotente).
 - **Mensajes:** JSON UTF-8, `content_type: application/json`, `delivery_mode: 2` (persistentes).
 - **Colas:** una por consumidor y propósito, durable, nombre `<servicio>.<propósito>`.
+- **Colas acotadas (P4):** ninguna cola crece sin límite. Cada consumidor declara su cola con:
+
+  | Argumento | Valor por defecto | Variable |
+  |---|---|---|
+  | `x-max-length` | 50 000 mensajes | `QUEUE_MAX_LENGTH` |
+  | `x-max-length-bytes` | 64 MiB | `QUEUE_MAX_BYTES` |
+  | `x-overflow` | `drop-head` (se descarta el mensaje más antiguo) | `QUEUE_OVERFLOW`* |
+  | `x-dead-letter-exchange` | `jokerarena.events.dlx` (topic, durable) | `EVENTS_DLX` |
+  | `x-queue-type` | `quorum` solo si `QUEUE_TYPE=quorum` (si no, cola clásica) | `QUEUE_TYPE` |
+
+  \* Hoy ningún `compose.yml` inyecta `QUEUE_OVERFLOW`: los servicios usan `drop-head` aunque se cambie
+  el `.env`. Los mensajes desbordados o rechazados por el contrato (`reject` sin reencolar) van al DLX;
+  el DLX se declara, pero **no tiene ninguna cola enlazada**, así que hoy esos mensajes se descartan.
+  Para inspeccionarlos basta enlazar una cola (por ejemplo `jokerarena.events.dlq` con la clave `#`).
+- **Cambiar argumentos exige recrear la cola:** RabbitMQ responde `PRECONDITION_FAILED -
+  inequivalent arg` si la cola ya existe con otros argumentos. Al pasar del P3 al P4, o de `classic` a
+  `quorum`: `docker compose -f docker-compose.p4.yml down -v` o `bash scripts/migrate_queues.sh`.
+- **Clúster (P4):** 3 nodos (`rabbit@rabbit1..3`, `cluster_partition_handling = pause_minority`). Los
+  servicios se conectan al nodo 1 (`jokerarena-rabbitmq`); con `QUEUE_TYPE=quorum` cada cola se
+  replica en los 3 nodos y sobrevive a la caída de uno.
 - **Entrega:** al menos una vez. **Todos los consumidores deben ser idempotentes** (usar `event_id` o la clave natural del evento).
 
 ## Sobre común

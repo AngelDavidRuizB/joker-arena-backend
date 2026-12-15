@@ -1,6 +1,14 @@
 # Protocolo WebSocket del juego
 
-`ws://localhost:8080/ws/{code}?token=<jwt>` → gateway → `game-engine-ms`.
+`wss://localhost/ws/{code}?token=<jwt>` → reverse proxy (TLS) → gateway → **balanceador** → `game-engine-ms`.
+
+**Afinidad de sala (P4).** El motor guarda la sesión de cada partida en memoria, así que todas las
+conexiones de una sala deben llegar a la misma réplica. El balanceador usa `hash $uri consistent` en
+`/ws/`: el hash se calcula sobre `/ws/{code}`, sin la query (el token cambia por jugador), y el hash
+consistente solo reasigna las salas de una réplica que entra o sale. Si la réplica de una sala cae, la
+siguiente conexión de esa sala llega a otra réplica, que retoma la partida desde `game.matches.progress` (PostgreSQL compartido)
+(ver abajo). Ningún log del borde, del gateway ni del balanceador escribe la query, así que el token no
+queda registrado.
 Se conserva el protocolo del Prototipo 1; lo nuevo es la autenticación por JWT y el campo `ruleset_version`.
 
 Todos los mensajes: `{"type": "<TIPO>", "payload": { ... }}`.
