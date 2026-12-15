@@ -176,12 +176,12 @@ Regla práctica: el navegador solo habla con el reverse proxy; el resto del trá
 | Rendimiento 2 (equipo) | Cache-Aside + Queue-Based Load Leveling | `leaderboard-stats-ms` (Redis) · colas con `x-max-length` y DLX | `rendimiento.md` · `verify_p4.sh` §7 |
 | Confiabilidad 1 | Replication (Warm Spare) | réplica de Redis + Sentinel | `scripts/failover_redis.sh` |
 | Confiabilidad 2 | Service Discovery | DNS de Docker + `resolve` en gateway y balanceador; `/ready` | `verify_p4.sh` §5 y §6 · [`decisiones_b2_b4.md`](docs/p4/secciones/decisiones_b2_b4.md) |
-| Confiabilidad 3 | Cluster | RabbitMQ de 3 nodos (`QUEUE_TYPE=quorum` para colas replicadas) | `verify_p4.sh` §7 y §8 |
+| Confiabilidad 3 | Cluster | RabbitMQ de 3 nodos; `docker-compose.p4.yml` inyecta `QUEUE_TYPE=quorum` (colas replicadas) | `verify_p4.sh` §7 y §8 |
 | Confiabilidad 4 (equipo) | Circuit Breaker + Bulkhead + Retry | `game-engine-ms/internal/resilience` | `/metrics` del motor (`circuit_breaker_state`) |
 | Interoperabilidad | Exposición de métricas estándar (Prometheus) | `/metrics` en todos los servicios · `prometheus/prometheus.yml` | [`docs/p4/secciones/interoperabilidad.md`](docs/p4/secciones/interoperabilidad.md) |
 | Seguridad del P3 re-asegurada | los 5 del P3 | — | [`docs/p4/secciones/seguridad.md`](docs/p4/secciones/seguridad.md) · `verify_p4_seguridad.sh` |
 
-Todos los servicios exponen `GET /health` (proceso vivo), `GET /ready` (`503` si falta una dependencia crítica) y `GET /metrics` (formato Prometheus). Ninguno de esos endpoints se publica fuera: solo los consultan el balanceador y Prometheus dentro de `app-net`.
+Todos los servicios exponen `GET /health` (proceso vivo), `GET /ready` (`503` si falta una dependencia crítica) y `GET /metrics` (formato Prometheus). Ninguno de esos endpoints se publica fuera: solo los consultan el balanceador y Prometheus dentro de `app-net`. Los `HEALTHCHECK` de Docker de identidad, motor, telemetría, ranking y reglas consultan `/ready` (el contenedor queda `unhealthy` si falta su dependencia crítica); oponente, monitor y salas usan una sonda de vida.
 
 ## ⚙️ Variables de entorno (`.env`)
 
@@ -198,7 +198,7 @@ Todos los servicios exponen `GET /health` (proceso vivo), `GET /ready` (`503` si
 | `GATEWAY_PORT` | puerto del gateway en el host **solo** con `docker-compose.debug.yml` (8080) |
 | `PUBLIC_GATEWAY_WS_URL` | (opcional) URL pública del WebSocket si se despliega fuera de `localhost` |
 | `MAX_ACTIVE_ROOMS`, `MAX_CLIENTS_PER_ROOM`, `MAX_WS_CONNECTIONS`, `WS_SEND_BUFFER`, `EVENT_QUEUE_SIZE` | **P4** · cotas del motor (salas, conexiones y búferes) |
-| `QUEUE_MAX_LENGTH`, `QUEUE_MAX_BYTES`, `QUEUE_TYPE`, `EVENTS_DLX` | **P4** · cota de las colas de RabbitMQ, tipo (`classic` o `quorum`) y exchange de descarte |
+| `QUEUE_MAX_LENGTH`, `QUEUE_MAX_BYTES`, `QUEUE_TYPE`, `EVENTS_DLX` | **P4** · cota de las colas de RabbitMQ, tipo (`classic` o `quorum`; `docker-compose.p4.yml` inyecta `quorum` a los servicios del bus) y exchange de descarte |
 | `MAX_CONCURRENT_DECISIONS` | **P4** · bulkhead del Servicio de Oponente |
 | `REDIS_SENTINELS`, `REDIS_MASTER_NAME` | **P4** · descubrimiento del primario de Redis por Sentinel |
 | `RABBITMQ_ERLANG_COOKIE` | **P4** · cookie compartida por los 3 nodos del clúster (cámbiala fuera de local) |

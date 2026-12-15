@@ -6,6 +6,7 @@
 #   · Load Balancer Pattern ....... lb/ (entre el gateway y los servicios)
 #   · Replication {Warm Spare} .... réplica de Redis + Sentinel
 #   · Cluster Pattern ............. RabbitMQ de 3 nodos con colas quorum
+#                                   (el P4 inyecta QUEUE_TYPE=quorum a los servicios del bus)
 #   · Interoperabilidad ........... Prometheus recolectando /metrics
 #   · Seguridad del P3 ............ se conserva: solo el reverse proxy publica puertos
 #
@@ -151,18 +152,34 @@ services:
   # --------------------------------------------------------------------------
   jokerarena-auth-identity-ms:
     environment:
+      QUEUE_TYPE: quorum
       REDIS_SENTINELS: ${REDIS_SENTINELS:-jokerarena-redis-sentinel:26379}
       REDIS_MASTER_NAME: ${REDIS_MASTER_NAME:-jokerarena-master}
 
   jokerarena-leaderboard-stats-ms:
     environment:
+      QUEUE_TYPE: quorum
       REDIS_SENTINELS: ${REDIS_SENTINELS:-jokerarena-redis-sentinel:26379}
       REDIS_MASTER_NAME: ${REDIS_MASTER_NAME:-jokerarena-master}
 
   jokerarena-liveops-rules-ms:
     environment:
+      QUEUE_TYPE: quorum
       REDIS_SENTINELS: ${REDIS_SENTINELS:-jokerarena-redis-sentinel:26379}
       REDIS_MASTER_NAME: ${REDIS_MASTER_NAME:-jokerarena-master}
+
+  # Servicios restantes del bus: también declaran sus colas como quorum en el P4.
+  jokerarena-game-engine-ms:
+    environment:
+      QUEUE_TYPE: quorum
+
+  jokerarena-rooms-lobby-ms:
+    environment:
+      QUEUE_TYPE: quorum
+
+  jokerarena-telemetry-ms:
+    environment:
+      QUEUE_TYPE: quorum
 
 volumes:
   p4-redis-replica:

@@ -11,7 +11,7 @@
   | `x-max-length-bytes` | 64 MiB | `QUEUE_MAX_BYTES` |
   | `x-overflow` | `drop-head` (se descarta el mensaje más antiguo) | `QUEUE_OVERFLOW`* |
   | `x-dead-letter-exchange` | `jokerarena.events.dlx` (topic, durable) | `EVENTS_DLX` |
-  | `x-queue-type` | `quorum` solo si `QUEUE_TYPE=quorum` (si no, cola clásica) | `QUEUE_TYPE` |
+  | `x-queue-type` | `quorum` si `QUEUE_TYPE=quorum` (si no, cola clásica). `docker-compose.p4.yml` inyecta `QUEUE_TYPE=quorum` a los servicios del bus | `QUEUE_TYPE` |
 
   \* Hoy ningún `compose.yml` inyecta `QUEUE_OVERFLOW`: los servicios usan `drop-head` aunque se cambie
   el `.env`. Los mensajes desbordados o rechazados por el contrato (`reject` sin reencolar) van al DLX;
@@ -21,8 +21,10 @@
   inequivalent arg` si la cola ya existe con otros argumentos. Al pasar del P3 al P4, o de `classic` a
   `quorum`: `docker compose -f docker-compose.p4.yml down -v` o `bash scripts/migrate_queues.sh`.
 - **Clúster (P4):** 3 nodos (`rabbit@rabbit1..3`, `cluster_partition_handling = pause_minority`). Los
-  servicios se conectan al nodo 1 (`jokerarena-rabbitmq`); con `QUEUE_TYPE=quorum` cada cola se
-  replica en los 3 nodos y sobrevive a la caída de uno.
+  servicios se conectan al nodo 1 (`jokerarena-rabbitmq`) y `docker-compose.p4.yml` les inyecta
+  `QUEUE_TYPE=quorum`: cada cola se replica en los 3 nodos y sobrevive a la caída de uno. El nodo 1
+  sigue siendo el único punto de conexión AMQP: si cae, los servicios dejan de publicar y consumir
+  hasta que vuelve.
 - **Entrega:** al menos una vez. **Todos los consumidores deben ser idempotentes** (usar `event_id` o la clave natural del evento).
 
 ## Sobre común

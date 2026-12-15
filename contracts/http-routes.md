@@ -108,8 +108,8 @@ prefijo a todos los servicios: cualquier otra ruta bajo `/api/telemetry/` respon
 
 | Ruta | Respuesta | Quién la usa |
 |---|---|---|
-| `GET /health` | `200 {"status":"ok","service":"…"}` mientras el proceso está vivo (*liveness*) | healthcheck de Docker |
-| `GET /ready` | `200 {"status":"ready","service":"…","reasons":[]}` o `503 {"status":"not_ready",…,"reasons":["postgres_down", …]}` si falta una dependencia crítica (*readiness*) | operación, `verify_p4.sh` |
+| `GET /health` | `200 {"status":"ok","service":"…"}` mientras el proceso está vivo (*liveness*) | healthchecks de los contenedores sin dependencias críticas (oponente, monitor, salas) y sondas del gateway y del balanceador |
+| `GET /ready` | `200 {"status":"ready","service":"…","reasons":[]}` o `503 {"status":"not_ready",…,"reasons":["postgres_down", …]}` si falta una dependencia crítica (*readiness*) | `HEALTHCHECK` de Docker de los 5 servicios HTTP con sonda propia (identidad, motor, telemetría, ranking, reglas); operación, `verify_p4.sh` §6 y `failover_redis.sh` |
 | `GET /metrics` | `200 text/plain` en formato de exposición de Prometheus (`# HELP`, `# TYPE`, `nombre{etiquetas} valor`) | Prometheus (`prometheus/prometheus.yml`, cada 10 s) |
 
 Puertos: identidad 8082 · salas 8083 · motor 8081 · oponente 8084 · telemetría 8085 · ranking 8086 ·
